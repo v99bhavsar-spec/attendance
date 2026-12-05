@@ -5347,12 +5347,6 @@ async function logEvent(event, photo){
 }
 
 /* ---------- admin ---------- */
-const ADMIN_IDLE = 180000;
-const isAdmin = () => true;
-function askPassword(title, then){ then(); }
-function adminLogin(){}
-function lockAdmin(){}
-function requireAdmin(){ return true; }
 
 /* ---------- storage on this phone ---------- */
 /* Records are stored as they are: with no password, encryption would protect nothing,
@@ -5381,7 +5375,7 @@ async function start(){
   try {
     const s = await openStore();
     const [st, mo, se, lg] = await Promise.all(["staff","months","settings","log"].map(c => s.all(c)));
-    const o = await s.get("owner/main"); owner = o && o.template ? o : null; locked = true;
+    const o = await s.get("owner/main"); owner = o && o.pin ? o : null;
     staff = st; months = mo; settings = {...DEFAULTS, ...(se.main || {})}; log = lg; store = s;
     render(); loadMatcher();
   } catch { $("view").replaceChildren(h("p",{class:"note", role:"alert"},"Records could not be read. Close the app and open it again.")); }
@@ -5726,10 +5720,10 @@ function phoneSelfie(box, template, others){
   });
 }
 
-/* ---------- owner face login ---------- */
-/* This locks the screen. It does not encrypt the records. */
-const LOCK_AFTER = 180000, PIN_TRIES = 5, PIN_WAIT = 60000;
-let owner = null, locked = false, lastTouch = Date.now();
+/* ---------- owner PIN ---------- */
+/* The PIN locks Staff, Salary, Log and Settings. It does not encrypt the records. */
+const PIN_TRIES = 5, PIN_WAIT = 60000;
+let owner = null;
 
 async function pinHash(pin, salt){
   try {
@@ -5737,111 +5731,59 @@ async function pinHash(pin, salt){
     return "s:"+Array.from(new Uint8Array(b), x => x.toString(16).padStart(2,"0")).join("");
   } catch { return "p:"+salt+pin; }
 }
-function lockApp(){
-  if (!owner) return;
-  locked = true; search = ""; closeSheet(); $("toast").hidden = true;
-  /* Nothing private is left in the closed sheet. */
-  $("sheetTitle").textContent = ""; $("sheetBody").replaceChildren(); render(); scrollTo(0,0);
-}
-function unlockApp(){
-  stopCamera(); locked = false; lastTouch = Date.now(); tab = "Today"; $("view").replaceChildren(); render(); scrollTo(0,0);
-}
-const idleTooLong = () => owner && !locked && Date.now() - lastTouch > LOCK_AFTER;
-function touched(){ if (idleTooLong()) lockApp(); lastTouch = Date.now(); }
-for (const ev of ["pointerdown","keydown","input"]) document.addEventListener(ev, touched, true);
-document.addEventListener("visibilitychange", () => { if (!document.hidden && idleTooLong()) lockApp(); });
+const pinField = id => h("input",{id, type:"password", inputmode:"numeric", maxlength:6, autocomplete:"off"});
 
-/* Face photo and backup PIN. Used on first open and from Settings. */
-function faceSetup(done){
-  let photo = "";
-  const img = h("img",{class:"preview", alt:"Your face photo"});
-  const camBox = h("div",{class:"stack"});
-  const got = (src, w, ht) => { photo = squarePhoto(src, w, ht); img.src = photo; };
-  const fromPhone = () => selfieInput(async file => {
-    try { const im = await readImage(file); got(im, im.naturalWidth, im.naturalHeight); camBox.replaceChildren(); }
-    catch { toast("That photo could not be opened. Take it again."); }
-  });
-  const take = h("button",{type:"button", onclick:async () => {
-    const view = h("div",{class:"stack"}); camBox.replaceChildren(view);
-    try {
-      const v = await openCamera(view);
-      camBox.append(h("button",{type:"button", class:"primary", onclick:() => { got(v, v.videoWidth, v.videoHeight); stopCamera(); camBox.replaceChildren(); }},"📷 Capture my face"));
-    } catch (e) { if (!e.cancelled) camBox.replaceChildren(fromPhone()); }
-  }},"📷 Take my selfie");
-  const pinInput = id => h("input",{id, type:"password", inputmode:"numeric", maxlength:6, autocomplete:"off"});
-  const pin = pinInput("sPin"), again = pinInput("sPin2");
+/* Set or change the owner PIN. */
+function ownerSetup(done){
+  const pin = pinField("oPin"), again = pinField("oPin2");
   const err = h("p",{class:"note", hidden:true, role:"alert"});
-  const ok = h("button",{type:"submit", class:"primary"},"Turn on Face login");
-  let stop = () => {};
-  const fail = t => { stop(); err.textContent = t; err.hidden = false; ok.disabled = false; };
+  const ok = h("button",{type:"submit", class:"primary"},"Save owner PIN");
+  const fail = t => { err.textContent = t; err.hidden = false; ok.disabled = false; };
   return h("form",{class:"stack", novalidate:true, onsubmit:async e => {
     e.preventDefault(); ok.disabled = true; err.hidden = true;
-    if (!photo) return fail("Take your selfie first.");
-    if (!/^\d{4,6}$/.test(pin.value)) return fail("Backup PIN: 4 to 6 numbers.");
+    if (!/^\d{4,6}$/.test(pin.value)) return fail("PIN: 4 to 6 numbers.");
     if (pin.value !== again.value) return fail("The two PINs are different.");
-    stop = waiting(err);
-    const api = await readyMatcher();
-    if (!api) return fail("Face recognition could not start on this phone. Close the app and open it again.");
-    let faces;
-    try { faces = await readFaces(api, photo); } catch { return fail("Face detection failed. Take the selfie again."); }
-    if (faces.length !== 1) return fail(faces.length ? "Only your face may be in the photo." : "No face found. Take the selfie again in good light.");
-    stop(); err.hidden = true;
-    const salt = newId();
-    const rec = {template:Array.from(faces[0].descriptor), salt, pin:await pinHash(pin.value, salt), fails:0, until:0};
-    if (!ok.isConnected) return;
+    const salt = newId(), rec = {salt, pin:await pinHash(pin.value, salt), fails:0, until:0};
     try { await save("owner/main", rec); } catch (x) { ok.disabled = false; return saveError(x); }
+    const first = !owner;
     owner = rec;
-    await logEvent({type:"admin", result:"success", reason:"Face login turned on"});
+    await logEvent({type:"admin", result:"success", reason:first ? "Owner PIN set" : "Owner PIN changed"});
     done();
-  }}, img, take, camBox,
-    h("label",{class:"field"},"Backup PIN (4 to 6 numbers)", pin),
-    h("label",{class:"field"},"Repeat PIN", again),
-    h("p",{class:"mute"},"The PIN opens the app if the face scan fails. If you forget it and the scan fails, the app cannot be opened."),
-    err, ok);
+  }}, h("label",{class:"field"},"New owner PIN (4 to 6 numbers)", pin), h("label",{class:"field"},"Repeat PIN", again),
+    h("p",{class:"mute"},"Write the PIN down. It cannot be reset."), err, ok);
 }
 
-async function scanOwner(box){
-  let res = await cameraCheck(box, owner.template, []);
-  if (res.camera && !res.cancelled) res = await phoneSelfie(box, owner.template, []);
-  if (!res || res.cancelled || !box.isConnected || !locked) return;
-  if (res.ok) return unlockApp();
-  box.replaceChildren(
-    h("div",{class:"verdict bad big", role:"alert"}, h("span",{},"✖"), "Face not matched. App stays locked.", h("div",{class:"why"},res.reason)),
-    scanButton(box));
-  await logEvent({type:"login", result:"rejected", score:res.score, threshold:Number(settings.threshold), liveness:res.liveness, reason:res.reason}, res.photo);
-}
-const scanButton = box => h("button",{type:"button", class:"primary", onclick:() => scanOwner(box)},"📷 Scan face to open");
-
-function lockScreen(){
-  const box = h("div",{class:"stack"});
-  box.append(scanButton(box));
-  const pin = h("input",{id:"lPin", type:"password", inputmode:"numeric", maxlength:6, autocomplete:"off"});
+function askPassword(title, then){
+  if (!owner){
+    return openSheet("Set owner PIN", h("div",{class:"stack"},
+      h("p",{class:"mute"},"Staff, Salary, Log and Settings open only with the owner PIN. Set it now."),
+      ownerSetup(then)));
+  }
+  const pin = pinField("aPin");
   const err = h("p",{class:"note", hidden:true, role:"alert"});
-  const ok = h("button",{type:"submit"},"Open with PIN");
+  const ok = h("button",{type:"submit", class:"primary"},"Open");
   const fail = t => { err.textContent = t; err.hidden = false; ok.disabled = false; pin.value = ""; };
-  const form = h("form",{class:"stack", novalidate:true, onsubmit:async e => {
+  openSheet(title, h("form",{class:"stack", novalidate:true, onsubmit:async e => {
     e.preventDefault(); ok.disabled = true;
     if (Date.now() < owner.until) return fail("Too many wrong PINs. Wait 1 minute.");
-    const good = owner.pin === await pinHash(pin.value, owner.salt) || owner.pin === "p:"+owner.salt+pin.value;
+    const good = owner.pin === await pinHash(pin.value, owner.salt);
     const rec = {...owner, fails:good ? 0 : owner.fails+1, until:0};
     if (rec.fails >= PIN_TRIES){ rec.fails = 0; rec.until = Date.now()+PIN_WAIT; }
     owner = rec;
     try { await save("owner/main", rec); } catch (x) { saveError(x); }
-    if (good) return unlockApp();
+    if (good) return then();
     fail(rec.until ? "Too many wrong PINs. Wait 1 minute." : "Wrong PIN.");
-    await logEvent({type:"login", result:"rejected", reason:"Wrong backup PIN"});
-  }}, h("label",{class:"field"},"Backup PIN", pin), err, ok);
-  return [h("div",{class:"card", id:"lockCard", "data-kind":"scan"},
-    h("h3",{},"🔒 App is locked"), h("p",{class:"mute"},"Owner: scan your face to open."), box,
-    h("details",{}, h("summary",{},"Use backup PIN"), form),
-    activeStaff().length ? h("button",{type:"button", onclick:() => reportDoor()},"👤 Employee: my report") : null)];
+    await logEvent({type:"login", result:"rejected", reason:"Wrong owner PIN"});
+  }}, h("label",{class:"field"},"Owner PIN", pin), err, ok));
+  pin.focus();
 }
-function setupScreen(){
-  return [h("div",{class:"card", id:"lockCard", "data-kind":"setup"},
-    h("h3",{},"Set up Face login"), h("p",{class:"mute"},"After this, the app opens only with your face or your backup PIN."),
-    faceSetup(() => { unlockApp(); toast("Face login is on"); }),
-    h("button",{type:"button", onclick:unlockApp},"Not now"))];
-}
+const ADMIN_IDLE = 180000;
+const isAdmin = () => Date.now() < adminUntil;
+function adminLogin(next){ askPassword("Owner login", () => { adminUntil = Date.now()+ADMIN_IDLE; if (next) tab = next; closeSheet(); render(); }); }
+function lockAdmin(){ adminUntil = 0; tab = "Today"; search = ""; if (!punch) closeSheet(); render(); scrollTo(0,0); }
+for (const ev of ["pointerdown","keydown"]) document.addEventListener(ev, () => { if (isAdmin()) adminUntil = Date.now()+ADMIN_IDLE; }, true);
+function requireAdmin(){ if (isAdmin()) return true; adminLogin(); return false; }
+
 function liveCard(){
   /* Offered only on the website copy, where the page may use the camera. */
   if (!document.documentElement.dataset.web) return null;
@@ -5860,23 +5802,12 @@ function liveCard(){
   draw();
   return h("div",{class:"card"}, h("h3",{},"Live check (blink and head turn)"), text, btn);
 }
-function faceCard(){
-  const redraw = text => { closeSheet(); $("view").replaceChildren(); render(); toast(text); };
-  const setup = () => openSheet("Face login", faceSetup(() => redraw("Face login is on")));
-  if (!owner) return h("div",{class:"card"}, h("h3",{},"Face login"), h("p",{class:"mute"},"Off. Anyone using this phone can open the app."),
-    h("button",{type:"button", class:"primary", onclick:setup},"Set up Face login"));
-  let armed = false;
-  const off = h("button",{type:"button", class:"danger", onclick:async () => {
-    if (!armed){ armed = true; off.textContent = "Tap again to turn off"; return; }
-    try { await save("owner/main", {off:true}); } catch (x) { return saveError(x); }
-    owner = null;
-    await logEvent({type:"admin", result:"success", reason:"Face login turned off"});
-    redraw("Face login is off");
-  }},"Turn off Face login");
-  return h("div",{class:"card"}, h("h3",{},"Face login"), h("p",{class:"mute"},"On. The app locks after 3 minutes without a touch."),
-    h("button",{type:"button", onclick:lockApp},"🔒 Lock now"), h("button",{type:"button", onclick:setup},"Change face or PIN"), off);
+function ownerCard(){
+  return h("div",{class:"card"}, h("h3",{},"Owner PIN"),
+    h("p",{class:"mute"},"Staff, Salary, Log and Settings open only with this PIN. They lock after 3 minutes without a touch."),
+    h("button",{type:"button", onclick:lockAdmin},"🔒 Lock now"),
+    h("button",{type:"button", onclick:() => openSheet("Change owner PIN", ownerSetup(() => { closeSheet(); toast("Owner PIN changed"); }))},"Change owner PIN"));
 }
-
 /* ---------- employee's own report, opened with a 4-digit PIN ---------- */
 /* The PIN hides one employee's report from another while the app is locked. It does not encrypt records. */
 const REPORT_TIME = 120000;
@@ -6205,7 +6136,7 @@ async function adminToggle(id, k, what, edit){
 const proof = v => !v ? "" : v.method === "face" ? "Face verified "+v.score+"%" : v.method === "photo" ? "Photo match "+v.score+"% (no liveness)" : "Entered manually";
 
 /* ---------- admin log ---------- */
-const typeName = {face:"Attendance", admin:"Admin action", login:"Face login", report:"Report PIN"};
+const typeName = {face:"Attendance", admin:"Admin action", login:"Owner login", report:"Report PIN"};
 function logList(){
   const rows = Object.entries(log).filter(([,e]) => logFilter === "all" ? true : logFilter === "admin" ? e.type !== "face" : e.type === "face" && e.result === logFilter).sort((a,b) => b[1].at - a[1].at);
   const filter = h("select",{id:"logFilter", "aria-label":"Show", onchange:e => { logFilter = e.target.value; render(); }},
@@ -6326,8 +6257,8 @@ function passwordForm(){
 const VIEWS = {
   Today(){
     const k = dayKey(new Date()), list = activeStaff(), admin = isAdmin();
-    const bar = h("button",{type:"button", onclick:() => admin ? lockAdmin() : adminLogin()}, admin ? "Lock admin" : "Admin login");
-    if (!list.length) return [empty("Register each employee with an Employee ID and photo.")];
+    const bar = h("button",{type:"button", onclick:() => admin ? lockAdmin() : adminLogin()}, admin ? "🔒 Lock owner" : "🔑 Owner login");
+    if (!list.length) return [bar, empty(admin ? "Register each employee with an Employee ID and photo." : "Use Owner login to register employees.")];
     const count = list.filter(([id]) => ["present","half"].includes(statusOf(recOf(id,k)))).length;
     const lates = list.filter(([id]) => lateText(k,recOf(id,k))).map(([,s]) => s.name);
     const cards = list.map(([id,s]) => {
@@ -6342,7 +6273,7 @@ const VIEWS = {
           h("div",{},h("span",{},"Check out"),h("b",{},fmtTime(r?.out))),
           h("div",{},h("span",{},"Working time"),h("b",{},worked(r)))),
         r?.vin ? h("div",{class:"mute"},[ "In: "+proof(r.vin), r.vout && "Out: "+proof(r.vout)].filter(Boolean).join(" · ")) : null,
-        late ? h("div",{class:"verdict bad"},"⚠ "+late+(cut ? " · Cut "+rs(cut) : "")) : null,
+        late ? h("div",{class:"verdict bad"},"⚠ "+late+(cut && admin ? " · Cut "+rs(cut) : "")) : null,
         dueText(k,r) ? h("div",{class:"mute"},dueText(k,r)) : null,
         rejects ? h("div",{class:"verdict bad"},"✖ "+rejects+" rejected attempt"+(rejects === 1 ? "" : "s")+" today") : null,
         h("button",{type:"button", class:next && !blocked ? "primary" : "", disabled:!next || blocked, onclick:() => startPunch(id,next)}, blocked ? LABEL[st]+" (set by Admin)" : next === "in" ? "📷 Check in" : next === "out" ? "📷 Check out" : "Done for today"),
@@ -6355,7 +6286,7 @@ const VIEWS = {
     const filter = () => cards.forEach(c => c.hidden = !c.dataset.find.includes(search));
     const find = h("input",{id:"find", type:"search", placeholder:"Find by Employee ID or name", "aria-label":"Find by Employee ID or name", value:search, oninput:e => { search = e.target.value.trim().toLowerCase(); filter(); }});
     filter();
-    return [h("div",{class:"mute"}, count+" of "+list.length+" present today"),
+    return [bar, h("div",{class:"mute"}, count+" of "+list.length+" present today"),
       lates.length ? h("div",{class:"verdict bad"},"Late today: "+lates.join(", ")) : null,
       find, cards,
       admin ? h("button",{type:"button", onclick:dailyReport},"Send today's report on WhatsApp") : null];
@@ -6363,7 +6294,7 @@ const VIEWS = {
   Staff(){
     const list = activeStaff();
     if (!list.length) return [empty("Each profile needs an Employee ID, face photo and salary.")];
-    return [addButton(), owner ? null : h("p",{class:"note"},"Face login is off, so anyone using this phone can see every report. Turn it on in Settings."), list.map(([id,s]) => h("article",{class:"card"},
+    return [addButton(), list.map(([id,s]) => h("article",{class:"card"},
       who(s, [s.empId+" · "+rs(s.pay)+(s.payType === "day" ? " per day" : " per month"), h("div",{},timeRange(s)), h("div",{},s.template ? "✔ Face registered" : "Face not registered"), h("div",{},s.rpin ? "✔ Report PIN set" : "Report PIN not set")],
         h("button",{type:"button", onclick:() => staffForm(id)},"Edit"))))];
   },
@@ -6385,7 +6316,7 @@ const VIEWS = {
         h("div",{class:"money"},rs(x.earned)),
         h("div",{class:"row wraps"},
           h("span",{class:"chip present"},"Present "+x.present), h("span",{class:"chip half"},"Half "+x.half+" · −"+rs(x.halfCut)),
-          h("span",{class:"chip absent"},"Absent "+x.absent+" · −"+rs(x.absentCut)), h("span",{class:"chip holiday"},"Holiday "+(x.holiday+x.off)), h("span",{class:x.late ? "chip absent" : "chip"},"Late "+x.late+(x.lateCut ? " · −"+rs(x.lateCut) : ""))),
+          h("span",{class:"chip absent"},"Absent "+x.absent+" · −"+rs(x.absentCut)), h("span",{class:x.late ? "chip absent" : "chip"},"Late "+x.late+(x.lateCut ? " · −"+rs(x.lateCut) : ""))),
         h("div",{class:"two"}, h("button",{type:"button", onclick:() => daySheet(id)},"Day details"),
           h("button",{type:"button", class:"primary", onclick:() => monthReport(id)},"WhatsApp report")))),
       h("button",{type:"button", onclick:() => shareSheet("All staff salary",
@@ -6428,21 +6359,14 @@ const VIEWS = {
       h("p",{class:"mute"},"Employees with their own time in Staff use that instead."),
       field("One day's pay = monthly salary ÷", div), field("Paid weekly off (monthly staff)", off),
       h("button",{type:"submit", class:"primary"},"Save settings"), state),
-      faceCard(), liveCard(),
-      h("p",{class:"mute"},"Face login locks the screen only. Records are not encrypted and stay only in this browser.")];
+      ownerCard(), liveCard(),
+      h("p",{class:"mute"},"The owner PIN locks the screens only. Records are not encrypted and stay only in this browser.")];
   }
 };
 function render(){
   if (!store) return;
   $("shop").textContent = settings.shopName;
-  const banner = store.mode === "memory" ? h("p",{class:"note"},"This screen cannot save. Records will be lost when you close it.") : null;
-  document.querySelector("nav").hidden = locked;
-  if (locked){
-    $("tabs").replaceChildren();
-    /* An open lock screen is not redrawn, so a running camera or half-typed PIN stays. */
-    if ($("lockCard")?.dataset.kind !== (owner ? "scan" : "setup")) $("view").replaceChildren(...[banner, ...(owner ? lockScreen() : setupScreen())].filter(Boolean));
-    return;
-  }
+  if (!isAdmin()) tab = "Today";
   $("tabs").replaceChildren(...Object.keys(VIEWS).map(n => h("button",{type:"button", "aria-current":n === tab ? "page" : null, onclick:() => {
     if (n !== "Today" && !isAdmin()) return adminLogin(n);
     tab = n; render(); scrollTo(0,0); }}, n)));
@@ -6450,14 +6374,14 @@ function render(){
   if (tab === "Settings" && $("settingsForm")) return;
   /* Keep the cursor in the search box when attendance changes. */
   const typing = document.activeElement?.id === "find";
-  $("view").replaceChildren(...[banner, owner && tab === "Today" ? h("button",{type:"button", onclick:lockApp},"🔒 Lock app") : null, ...VIEWS[tab]()].flat(Infinity).filter(Boolean));
+  $("view").replaceChildren(...[store.mode === "memory" ? h("p",{class:"note"},"This screen cannot save. Records will be lost when you close it.") : null, ...VIEWS[tab]()].flat(Infinity).filter(Boolean));
   if (typing) $("find")?.focus();
 }
 function tick(){
   const now = new Date();
   $("clock").textContent = fmtTime(now.getTime());
   $("date").textContent = fmtDay(dayKey(now));
-  if (idleTooLong()) lockApp();
+  if (adminUntil && !isAdmin()) lockAdmin();
   else if (lastDay && lastDay !== dayKey(now)) render();
   lastDay = dayKey(now);
 }
