@@ -5134,7 +5134,7 @@ return a / b;`,pse=`
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const DEFAULTS = {shopName:"Sri Krishna Nx and Beauty Palace", ownerPhone:"", divisor:"month", weeklyOff:"none", outTime:"", inTime:"", grace:"0", threshold:"90"};
+const DEFAULTS = {shopName:"Sri Krishna Nx and Beauty Palace", ownerPhone:"", divisor:"month", weeklyOff:"none", outTime:"", inTime:"", grace:"0", threshold:"90", lateCut:""};
 let staff = {}, months = {}, log = {}, settings = {...DEFAULTS};
 let disk = null, adminUntil = 0, logFilter = "all", search = "";
 let store = null, tab = "Today", viewMonth = monthKey(new Date()), stream = null, punch = null, lastDay = "", camSeq = 0;
@@ -5216,6 +5216,33 @@ function perDay(s, m){
   if (s.payType === "day") return s.pay;
   return s.pay / (settings.divisor === "month" ? daysIn(m) : Number(settings.divisor));
 }
+/* ---------- late cut: an amount the owner takes off a late day ---------- */
+const payForDay = (s, k, st) => perDay(s, k.slice(0,7)) / (st === "half" ? 2 : 1);
+/* Counts only on a worked day that is still late, and never more than that day's pay. */
+function cutOf(s, d){
+  if (!d.late || (d.st !== "present" && d.st !== "half")) return 0;
+  return Math.min(Number(d.r?.lcut) || 0, payForDay(s, d.k, d.st));
+}
+function lateCutSheet(id, k){
+  if (!requireAdmin()) return;
+  const s = staff[id], r = recOf(id,k) || {}, max = payForDay(s, k, statusOf(r));
+  const amount = h("input",{id:"cAmount", type:"number", inputmode:"decimal", min:1, value:r.lcut || settings.lateCut || ""});
+  const err = h("p",{class:"note", hidden:true, role:"alert"});
+  const change = (what, edit) => { closeSheet(); adminToggle(id, k, what, edit); };
+  openSheet("Late cut",
+    h("h3",{},s.name+" ("+s.empId+")"), h("div",{class:"verdict bad"},"⚠ "+lateText(k,r)),
+    h("p",{class:"mute"},fmtDay(k)+" · one day's pay here is "+rs(max)),
+    h("p",{class:"mute"},"Cut by days of pay. 1 day = "+rs(perDay(s, k.slice(0,7)))+"."),
+    h("div",{class:"two"}, [["½ day", .5], ["1 day", 1]].map(([t, n]) => h("button",{type:"button", onclick:() => { amount.value = Math.min(Math.round(perDay(s, k.slice(0,7)) * n), Math.floor(max)); }}, "Fill "+t))),
+    h("form",{class:"stack", novalidate:true, onsubmit:e => {
+      e.preventDefault();
+      const n = Number(amount.value);
+      const problem = !(n > 0) ? "Enter the amount to cut." : n > Math.ceil(max) ? "Not more than this day's pay: "+rs(max)+"." : "";
+      if (problem){ err.textContent = problem; err.hidden = false; return; }
+      change("Late cut "+rs(n), x => { x.lcut = n; return x; });
+    }}, h("label",{class:"field"},"Amount to cut (₹)", amount), err, h("button",{type:"submit", class:"primary"},"Cut payment")),
+    r.lcut ? h("button",{type:"button", class:"danger", onclick:() => change("Late cut removed", x => { delete x.lcut; return x; })},"Remove cut") : null);
+}
 function summary(id, m){
   const s = staff[id], today = dayKey(new Date());
   const c = {present:0,half:0,absent:0,holiday:0,off:0}, rows = [];
@@ -5229,9 +5256,12 @@ function summary(id, m){
     rows.push({k, r, st, late:lateText(k,r)});
   }
   const rate = perDay(s,m);
+  for (const d of rows) d.cut = cutOf(s, d);
+  const lateCut = rows.reduce((t,d) => t+d.cut, 0);
   let earned = (c.present + c.holiday + c.off + c.half*0.5) * rate;
   if (s.payType === "month") earned = Math.min(earned, s.pay);
-  return {...c, late:rows.filter(d => d.late).length, rows, rate, earned, halfCut:c.half*rate*0.5, absentCut:c.absent*rate};
+  earned = Math.max(0, earned - lateCut);
+  return {...c, late:rows.filter(d => d.late).length, rows, rate, earned, lateCut, halfCut:c.half*rate*0.5, absentCut:c.absent*rate};
 }
 
 /* ---------- encrypted storage ---------- */
@@ -5901,12 +5931,12 @@ function showReport(id){
         h("div",{class:"row wraps"},
           h("span",{class:"chip present"},"Present "+x.present), h("span",{class:"chip half"},"Half "+x.half),
           h("span",{class:"chip absent"},"Absent "+x.absent), h("span",{class:"chip holiday"},"Holiday "+(x.holiday+x.off)),
-          h("span",{class:x.late ? "chip absent" : "chip"},"Late "+x.late))),
+          h("span",{class:x.late ? "chip absent" : "chip"},"Late "+x.late+(x.lateCut ? " · −"+rs(x.lateCut) : "")))),
       marked.length ? h("div",{class:"scroll"}, h("table",{},
         h("thead",{}, h("tr",{}, ["Date","In","Out","Status"].map(t => h("th",{},t)))),
         h("tbody",{}, marked.map(d => h("tr",{class:d.late ? "late" : false},
           [toDate(d.k).toLocaleDateString("en-IN",{day:"numeric",month:"short"}), fmtTime(d.r?.in), fmtTime(d.r?.out),
-           [d.st ? LABEL[d.st] : "Not marked", d.late].filter(Boolean).join(" · ")].map(t => h("td",{},t)))))))
+           [d.st ? LABEL[d.st] : "Not marked", d.late, d.cut ? "Cut "+rs(d.cut) : ""].filter(Boolean).join(" · ")].map(t => h("td",{},t)))))))
         : h("p",{class:"mute"},"No attendance in this month."),
       h("button",{type:"button", class:"primary", onclick:() => { closeSheet(); clear(); }},"Done"));
   };
@@ -6031,6 +6061,8 @@ function dailyReport(){
     const how = [r?.vin && "In: "+proof(r.vin), r?.vout && "Out: "+proof(r.vout)].filter(Boolean).join(" · ");
     if (how) lines.push(how);
     if (st === "half") lines.push("Salary cut: "+rs(perDay(s,k.slice(0,7))/2));
+    const lc = cutOf(s, {k, r, st, late:lateText(k,r)});
+    if (lc) lines.push("🔴 Late cut: "+rs(lc));
   });
   shareSheet("Today's report", lines.join("\n"), settings.ownerPhone);
 }
@@ -6040,17 +6072,17 @@ function monthReport(id){
     (s.payType === "day" ? "Daily wage: "+rs(s.pay) : "Monthly salary: "+rs(s.pay)+" ("+rs2(x.rate)+" per day)"), "",
     "Present: "+x.present, "Half day: "+x.half+" (cut "+rs(x.halfCut)+")", "Absent: "+x.absent+" (cut "+rs(x.absentCut)+")",
     "Paid holiday / weekly off: "+(x.holiday+x.off),
-    "🔴 *Late days: "+x.late+"*"+(x.late ? " ("+x.rows.filter(d => d.late).map(d => Number(d.k.slice(8))).join(", ")+")" : ""), "*Salary earned: "+rs(x.earned)+"*", "", "Day wise:"];
+    "🔴 *Late days: "+x.late+"*"+(x.late ? " ("+x.rows.filter(d => d.late).map(d => Number(d.k.slice(8))).join(", ")+")" : ""), ...(x.lateCut ? ["Late cut: "+rs(x.lateCut)] : []), "*Salary earned: "+rs(x.earned)+"*", "", "Day wise:"];
   const marked = x.rows.filter(d => d.st || d.late);
   marked.forEach(d => {
-    const line = d.k.slice(8)+" "+toDate(d.k).toLocaleDateString("en-IN",{weekday:"short"})+" · "+(d.st ? LABEL[d.st] : "Not marked")+(d.r?.in||d.r?.out ? " · "+fmtTime(d.r.in)+" to "+fmtTime(d.r.out) : "")+(dueText(d.k,d.r) ? " · "+dueText(d.k,d.r) : "");
+    const line = d.k.slice(8)+" "+toDate(d.k).toLocaleDateString("en-IN",{weekday:"short"})+" · "+(d.st ? LABEL[d.st] : "Not marked")+(d.r?.in||d.r?.out ? " · "+fmtTime(d.r.in)+" to "+fmtTime(d.r.out) : "")+(dueText(d.k,d.r) ? " · "+dueText(d.k,d.r) : "")+(d.cut ? " · Cut "+rs(d.cut) : "");
     lines.push(d.late ? "🔴 *"+line+" · "+d.late.toUpperCase()+"*" : line);
   });
   const table = h("div",{class:"scroll"}, h("table",{},
     h("thead",{}, h("tr",{}, ["Date","In","Out","Status"].map(t => h("th",{},t)))),
     h("tbody",{}, marked.map(d => h("tr",{class:d.late ? "late" : false},
       [toDate(d.k).toLocaleDateString("en-IN",{day:"numeric",month:"short"}), fmtTime(d.r?.in), fmtTime(d.r?.out),
-       [d.st ? LABEL[d.st] : "Not marked", d.late].filter(Boolean).join(" · ")].map(t => h("td",{},t)))))));
+       [d.st ? LABEL[d.st] : "Not marked", d.late, d.cut ? "Cut "+rs(d.cut) : ""].filter(Boolean).join(" · ")].map(t => h("td",{},t)))))));
   shareSheet("Salary report", lines.join("\n"), s.phone || settings.ownerPhone,
     [h("div",{class:"verdict "+(x.late ? "bad" : "good")}, s.name+": "+x.late+" late day"+(x.late === 1 ? "" : "s")+" in "+fmtMonth(viewMonth)), table]);
 }
@@ -6228,7 +6260,7 @@ function daySheet(id){
     h("p",{class:"mute"},"Tap a date to correct it or see its selfies."),
     x.rows.filter(d => d.k <= today).reverse().map(d => h("button",{type:"button", class:d.late ? "day late" : "day", onclick:() => editDay(id,d.k)},
       h("b",{}, toDate(d.k).toLocaleDateString("en-IN",{day:"numeric",month:"short"})),
-      h("span",{class:"mute"}, d.r?.in || d.r?.out ? fmtTime(d.r.in)+" – "+fmtTime(d.r.out) : "", d.late ? h("div",{},"⚠ "+d.late) : null, dueText(d.k,d.r) ? h("div",{},dueText(d.k,d.r)) : null),
+      h("span",{class:"mute"}, d.r?.in || d.r?.out ? fmtTime(d.r.in)+" – "+fmtTime(d.r.out) : "", d.late ? h("div",{},"⚠ "+d.late) : null, d.cut ? h("div",{},"Cut "+rs(d.cut)) : null, dueText(d.k,d.r) ? h("div",{},dueText(d.k,d.r)) : null),
       h("span",{class:"chip "+(d.st||"")}, d.st ? LABEL[d.st] : "Not marked"))));
 }
 function editDay(id, k){
@@ -6240,6 +6272,7 @@ function editDay(id, k){
   const lateSel = h("select",{id:"eLate"}, [["","Automatic (from incoming time)"],["yes","Late"],["no","Not late"]].map(([v,t]) => h("option",{value:v},t)));
   lateSel.value = r.late === true ? "yes" : r.late === false ? "no" : "";
   const why = h("input",{id:"eWhy", maxlength:120});
+  const cutIn = h("input",{id:"eCut", type:"number", min:0, inputmode:"decimal", value:r.lcut || ""});
   const shots = h("div",{class:"compare"});
   const err = h("p",{class:"note", hidden:true, role:"alert"});
   const fail = t => { err.textContent = t; err.hidden = false; };
@@ -6248,6 +6281,7 @@ function editDay(id, k){
     h("div",{class:"mute"},[r.vin && "In: "+proof(r.vin), r.vout && "Out: "+proof(r.vout)].filter(Boolean).join(" · ")), shots,
     h("label",{class:"field"},"Day status",sel),
     h("label",{class:"field"},"Late coming",lateSel),
+    h("label",{class:"field"},"Late cut (₹, only for a late day)",cutIn),
     h("div",{class:"two"}, h("label",{class:"field"},"Check in",tin), h("label",{class:"field"},"Check out",tout)),
     h("label",{class:"field"},"Reason for this change",why), err,
     h("button",{type:"button", class:"primary", onclick:async () => {
@@ -6259,7 +6293,12 @@ function editDay(id, k){
       if (!why.value.trim()) return fail("Write the reason. It is saved in the log.");
       const t = timesOf(staff[id]), due = r.due || t.out, start = r.start || t.in, grace = r.start ? r.grace||0 : Number(settings.grace)||0;
       const manual = {method:"admin", note:why.value.trim()};
-      if (await changeDay(id, k, () => ({...(i&&{in:i, vin:i === r.in && r.vin ? r.vin : manual}), ...(o&&{out:o, vout:o === r.out && r.vout ? r.vout : manual}), ...(o&&due&&{due}), ...(sel.value&&{mark:sel.value}), ...(i&&start&&{start, grace}), ...(!none&&lateSel.value&&{late:lateSel.value === "yes"})}))){
+      const cut = Number(cutIn.value) || 0, build = () => ({...(i&&{in:i, vin:i === r.in && r.vin ? r.vin : manual}), ...(o&&{out:o, vout:o === r.out && r.vout ? r.vout : manual}), ...(o&&due&&{due}), ...(sel.value&&{mark:sel.value}), ...(i&&start&&{start, grace}), ...(!none&&lateSel.value&&{late:lateSel.value === "yes"}), ...(!none&&cut>0&&{lcut:cut})});
+      const st = sel.value || (i ? "present" : "");
+      if (cut < 0) return fail("The late cut cannot be below zero.");
+      if (!none && cut > 0 && ((st !== "present" && st !== "half") || !lateText(k, build()))) return fail("Late cut works only on a present or half day that is late.");
+      if (!none && cut > Math.ceil(payForDay(staff[id], k, st))) return fail("Late cut cannot be more than this day's pay: "+rs(payForDay(staff[id], k, st))+".");
+      if (await changeDay(id, k, build)){
         await adminLog(id, "Day edited ("+fmtDay(k)+"): "+why.value.trim()); daySheet(id); toast("Day saved");
       }
     }},"Save day"),
@@ -6292,7 +6331,7 @@ const VIEWS = {
     const count = list.filter(([id]) => ["present","half"].includes(statusOf(recOf(id,k)))).length;
     const lates = list.filter(([id]) => lateText(k,recOf(id,k))).map(([,s]) => s.name);
     const cards = list.map(([id,s]) => {
-      const r = recOf(id,k), st = statusOf(r), isHalf = st === "half", late = lateText(k,r);
+      const r = recOf(id,k), st = statusOf(r), isHalf = st === "half", late = lateText(k,r), cut = cutOf(s, {k, r, st, late});
       const next = !r?.in ? "in" : !r.out ? "out" : null;
       const blocked = st === "absent" || st === "holiday";
       const rejects = Object.values(log).filter(e => e.sid === id && e.type === "face" && e.result === "rejected" && !e.camera && dayKey(new Date(e.at)) === k).length;
@@ -6303,14 +6342,15 @@ const VIEWS = {
           h("div",{},h("span",{},"Check out"),h("b",{},fmtTime(r?.out))),
           h("div",{},h("span",{},"Working time"),h("b",{},worked(r)))),
         r?.vin ? h("div",{class:"mute"},[ "In: "+proof(r.vin), r.vout && "Out: "+proof(r.vout)].filter(Boolean).join(" · ")) : null,
-        late ? h("div",{class:"verdict bad"},"⚠ "+late) : null,
+        late ? h("div",{class:"verdict bad"},"⚠ "+late+(cut ? " · Cut "+rs(cut) : "")) : null,
         dueText(k,r) ? h("div",{class:"mute"},dueText(k,r)) : null,
         rejects ? h("div",{class:"verdict bad"},"✖ "+rejects+" rejected attempt"+(rejects === 1 ? "" : "s")+" today") : null,
         h("button",{type:"button", class:next && !blocked ? "primary" : "", disabled:!next || blocked, onclick:() => startPunch(id,next)}, blocked ? LABEL[st]+" (set by Admin)" : next === "in" ? "📷 Check in" : next === "out" ? "📷 Check out" : "Done for today"),
         h("button",{type:"button", onclick:() => reportDoor(id)},"📄 My report (PIN)"),
         admin ? h("div",{class:"two"},
           h("button",{type:"button", class:isHalf ? "on" : "", "aria-pressed":String(isHalf), onclick:() => adminToggle(id, k, isHalf ? "Half day removed" : "Half day set", x => { if (x.mark === "half") delete x.mark; else x.mark = "half"; return x; })}, isHalf ? "✔ Half day" : "Half day"),
-          h("button",{type:"button", class:late ? "on" : "", "aria-pressed":String(!!late), onclick:() => adminToggle(id, k, late ? "Late mark removed" : "Marked late", x => { x.late = !late; return x; })}, late ? "✔ Marked late" : "Mark late")) : null);
+          h("button",{type:"button", class:late ? "on" : "", "aria-pressed":String(!!late), onclick:() => adminToggle(id, k, late ? "Late mark removed" : "Marked late", x => { x.late = !late; if (!x.late) delete x.lcut; return x; })}, late ? "✔ Marked late" : "Mark late")) : null,
+          admin && late && (st === "present" || st === "half") ? h("button",{type:"button", class:cut ? "on" : "", onclick:() => lateCutSheet(id,k)}, cut ? "✔ Late cut −"+rs(cut)+" (change)" : "✂ Cut late payment") : null);
     });
     const filter = () => cards.forEach(c => c.hidden = !c.dataset.find.includes(search));
     const find = h("input",{id:"find", type:"search", placeholder:"Find by Employee ID or name", "aria-label":"Find by Employee ID or name", value:search, oninput:e => { search = e.target.value.trim().toLowerCase(); filter(); }});
@@ -6345,11 +6385,11 @@ const VIEWS = {
         h("div",{class:"money"},rs(x.earned)),
         h("div",{class:"row wraps"},
           h("span",{class:"chip present"},"Present "+x.present), h("span",{class:"chip half"},"Half "+x.half+" · −"+rs(x.halfCut)),
-          h("span",{class:"chip absent"},"Absent "+x.absent+" · −"+rs(x.absentCut)), h("span",{class:"chip holiday"},"Holiday "+(x.holiday+x.off)), h("span",{class:x.late ? "chip absent" : "chip"},"Late "+x.late)),
+          h("span",{class:"chip absent"},"Absent "+x.absent+" · −"+rs(x.absentCut)), h("span",{class:"chip holiday"},"Holiday "+(x.holiday+x.off)), h("span",{class:x.late ? "chip absent" : "chip"},"Late "+x.late+(x.lateCut ? " · −"+rs(x.lateCut) : ""))),
         h("div",{class:"two"}, h("button",{type:"button", onclick:() => daySheet(id)},"Day details"),
           h("button",{type:"button", class:"primary", onclick:() => monthReport(id)},"WhatsApp report")))),
       h("button",{type:"button", onclick:() => shareSheet("All staff salary",
-        ["*"+settings.shopName+"*","Salary summary · "+fmtMonth(viewMonth),"", ...sums.map(([,s,x]) => s.name+": "+rs(x.earned)+" (P "+x.present+", H "+x.half+", A "+x.absent+", Late "+x.late+")"),"","*Total: "+rs(total)+"*"].join("\n"), settings.ownerPhone)},"Send all staff summary")];
+        ["*"+settings.shopName+"*","Salary summary · "+fmtMonth(viewMonth),"", ...sums.map(([,s,x]) => s.name+": "+rs(x.earned)+" (P "+x.present+", H "+x.half+", A "+x.absent+", Late "+x.late+(x.lateCut ? ", Late cut "+rs(x.lateCut) : "")+")"),"","*Total: "+rs(total)+"*"].join("\n"), settings.ownerPhone)},"Send all staff summary")];
   },
   Log(){ return logList(); },
   Settings(){
@@ -6362,6 +6402,7 @@ const VIEWS = {
     const grace = h("input",{id:"sGrace", type:"number", min:0, max:240, inputmode:"numeric", value:settings.grace});
     const threshold = h("input",{id:"sThreshold", type:"number", min:80, max:99, inputmode:"numeric", value:settings.threshold});
     div.value = settings.divisor; off.value = settings.weeklyOff;
+    const lateCut = h("input",{id:"sCut", type:"number", min:0, inputmode:"decimal", value:settings.lateCut});
     const field = (t, el) => h("label",{class:"field"}, t, el);
     const state = h("div",{class:"mute", role:"status"},"Changes save automatically.");
     let timer;
@@ -6369,7 +6410,7 @@ const VIEWS = {
       clearTimeout(timer);
       if (!isAdmin()) return;
       if (inTime.validity.badInput || outTime.validity.badInput){ state.className = "note"; state.textContent = "Not saved. Finish the time, including AM or PM."; return; }
-      const v = {...settings, shopName:name.value.trim() || DEFAULTS.shopName, ownerPhone:phone.value.trim(), divisor:div.value, weeklyOff:off.value, outTime:outTime.value, inTime:inTime.value, grace:String(Math.max(0, Number(grace.value)||0)), threshold:String(Math.min(99, Math.max(80, Number(threshold.value)||90)))};
+      const v = {...settings, lateCut:Number(lateCut.value) > 0 ? String(Number(lateCut.value)) : "", shopName:name.value.trim() || DEFAULTS.shopName, ownerPhone:phone.value.trim(), divisor:div.value, weeklyOff:off.value, outTime:outTime.value, inTime:inTime.value, grace:String(Math.max(0, Number(grace.value)||0)), threshold:String(Math.min(99, Math.max(80, Number(threshold.value)||90)))};
       const done = () => { state.className = "verdict good"; state.textContent = "✔ Saved · Shop time: "+(v.inTime ? clock12(v.inTime) : "not set")+" to "+(v.outTime ? clock12(v.outTime) : "not set"); };
       if (Object.keys(v).every(k => v[k] === settings[k])) return done();
       const before = settings; settings = v; state.className = "mute"; state.textContent = "Saving…";
@@ -6382,6 +6423,7 @@ const VIEWS = {
       h("p",{class:"mute"},"90 is the default. Higher rejects more people, including the right person in poor light."),
       field("Shop name", name), field("Owner WhatsApp number (for reports)", phone),
       field("Shop incoming time", inTime), field("Minutes allowed before late", grace),
+      field("Usual late cut (₹, optional)", lateCut),
       field("Shop outgoing time", outTime),
       h("p",{class:"mute"},"Employees with their own time in Staff use that instead."),
       field("One day's pay = monthly salary ÷", div), field("Paid weekly off (monthly staff)", off),
