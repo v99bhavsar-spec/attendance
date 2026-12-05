@@ -5693,30 +5693,44 @@ const selfieInput = onFile => {
 /* One still photo: the face is matched, but a still photo cannot prove the person is live. */
 function phoneSelfie(box, template, others){
   return new Promise(done => {
-    const msg = h("div",{class:"verdict wait", role:"status"},"Tap the button and take a selfie.");
-    box.replaceChildren(msg, selfieInput(async file => {
-      const out = {ok:false, method:"photo", score:null, liveness:"not checked", photo:null, reason:""};
-      box.replaceChildren(msg); const stop = waiting(msg);
-      try {
-        const img = await readImage(file);
-        out.photo = shrink(img, img.naturalWidth, img.naturalHeight, 640);
-        const api = await readyMatcher();
-        if (!api) out.reason = "Face recognition could not start on this phone. Close the app and open it again.";
-        else {
-          const faces = await readFaces(api, out.photo);
-          if (faces.length !== 1) out.reason = faces.length ? "More than one face was detected." : "No face found. Take the selfie again in good light.";
+    const msg = h("div",{class:"verdict wait", role:"status"});
+    const gone = () => !box.isConnected || box.closest("[hidden]");
+    const start = async () => {
+      const view = h("div",{class:"stack"});
+      msg.textContent = "Starting camera… Allow camera access if asked.";
+      box.replaceChildren(view, msg);
+      let video;
+      try { video = await openCamera(view); }
+      catch (e) {
+        if (e.cancelled || gone()) return done(null);
+        msg.textContent = cameraProblem(e)+" Photos from the gallery are not accepted.";
+        return box.replaceChildren(msg, h("button",{type:"button", class:"primary", onclick:start},"Try camera again"));
+      }
+      msg.textContent = "Look at the camera and tap the button.";
+      box.append(h("button",{type:"button", class:"primary", id:"shoot", onclick:async () => {
+        const out = {ok:false, method:"photo", score:null, liveness:"not checked", photo:null, reason:""};
+        out.photo = shrink(video, video.videoWidth, video.videoHeight, 640);
+        stopCamera(); box.replaceChildren(msg); const stop = waiting(msg);
+        try {
+          const api = await readyMatcher();
+          if (!api) out.reason = "Face recognition could not start on this phone. Close the app and open it again.";
           else {
-            const d = api.euclideanDistance(template, faces[0].descriptor), need = Number(settings.threshold);
-            out.score = scoreOf(d);
-            if (out.score < need) out.reason = "Match score "+out.score+"% is below the required "+need+"%.";
-            else if (others.some(t => api.euclideanDistance(t, faces[0].descriptor) < d)) out.reason = "This face is closer to another registered employee.";
-            else out.ok = true;
+            const faces = await readFaces(api, out.photo);
+            if (faces.length !== 1) out.reason = faces.length ? "More than one face was detected." : "No face found. Take the selfie again in good light.";
+            else {
+              const d = api.euclideanDistance(template, faces[0].descriptor), need = Number(settings.threshold);
+              out.score = scoreOf(d);
+              if (out.score < need) out.reason = "Match score "+out.score+"% is below the required "+need+"%.";
+              else if (others.some(t => api.euclideanDistance(t, faces[0].descriptor) < d)) out.reason = "This face is closer to another registered employee.";
+              else out.ok = true;
+            }
           }
-        }
-      } catch { out.reason = "The photo could not be checked. Take it again."; }
-      stop(); done(box.isConnected && !box.closest("[hidden]") ? out : null);
-    }));
-    const watch = setInterval(() => { if (!box.isConnected || box.closest("[hidden]")){ clearInterval(watch); done(null); } }, 500);
+        } catch { out.reason = "The photo could not be checked. Take it again."; }
+        stop(); done(gone() ? null : out);
+      }},"📷 Take selfie"));
+    };
+    start();
+    const watch = setInterval(() => { if (gone()){ clearInterval(watch); stopCamera(); done(null); } }, 500);
   });
 }
 
@@ -5733,30 +5747,55 @@ async function pinHash(pin, salt){
 }
 const pinField = id => h("input",{id, type:"password", inputmode:"numeric", maxlength:6, autocomplete:"off"});
 
-/* Set or change the owner PIN. */
-function ownerSetup(done){
-  const pin = pinField("oPin"), again = pinField("oPin2");
+const newCode = () => {
+  const a = new Uint32Array(2);
+  try { crypto.getRandomValues(a); } catch { a[0] = Math.random()*1e9; a[1] = Math.random()*1e9; }
+  return String(a[0] % 10000).padStart(4,"0")+String(a[1] % 10000).padStart(4,"0");
+};
+const lockedOut = () => owner && Date.now() < owner.until;
+/* Count a wrong PIN or recovery code. Five in a row pause for a minute. */
+async function countFail(){
+  const rec = {...owner, fails:owner.fails+1, until:0};
+  if (rec.fails >= PIN_TRIES){ rec.fails = 0; rec.until = Date.now()+PIN_WAIT; }
+  owner = rec;
+  try { await save("owner/main", rec); } catch (x) { saveError(x); }
+}
+/* Set or change the owner PIN. With `forgot`, the recovery code must match first. A new recovery code is shown once. */
+function ownerSetup(done, forgot){
+  const pin = pinField(forgot ? "fgPin" : "oPin"), again = pinField(forgot ? "fgPin2" : "oPin2");
+  const code = forgot ? pinField("fgCode") : null;
+  if (code) code.maxLength = 8;
   const err = h("p",{class:"note", hidden:true, role:"alert"});
   const ok = h("button",{type:"submit", class:"primary"},"Save owner PIN");
-  const fail = t => { err.textContent = t; err.hidden = false; ok.disabled = false; };
-  return h("form",{class:"stack", novalidate:true, onsubmit:async e => {
+  let stop = () => {};
+  const fail = t => { stop(); err.textContent = t; err.hidden = false; ok.disabled = false; };
+  const form = h("form",{class:"stack", novalidate:true, onsubmit:async e => {
     e.preventDefault(); ok.disabled = true; err.hidden = true;
+    if (forgot){
+      if (lockedOut()) return fail("Too many wrong tries. Wait 1 minute.");
+      if (!owner.rcode || owner.rcode !== await pinHash(code.value.trim(), owner.salt+"r")){ await countFail(); await logEvent({type:"login", result:"rejected", reason:"Wrong recovery code"}); return fail(owner.until ? "Too many wrong tries. Wait 1 minute." : "Wrong recovery code."); }
+    }
     if (!/^\d{4,6}$/.test(pin.value)) return fail("PIN: 4 to 6 numbers.");
     if (pin.value !== again.value) return fail("The two PINs are different.");
-    const salt = newId(), rec = {salt, pin:await pinHash(pin.value, salt), fails:0, until:0};
+    const salt = newId(), recovery = newCode();
+    const rec = {salt, pin:await pinHash(pin.value, salt), rcode:await pinHash(recovery, salt+"r"), fails:0, until:0};
     try { await save("owner/main", rec); } catch (x) { ok.disabled = false; return saveError(x); }
     const first = !owner;
     owner = rec;
-    await logEvent({type:"admin", result:"success", reason:first ? "Owner PIN set" : "Owner PIN changed"});
-    done();
-  }}, h("label",{class:"field"},"New owner PIN (4 to 6 numbers)", pin), h("label",{class:"field"},"Repeat PIN", again),
-    h("p",{class:"mute"},"Write the PIN down. It cannot be reset."), err, ok);
+    await logEvent({type:"admin", result:"success", reason:forgot ? "Owner PIN reset with recovery code" : first ? "Owner PIN set" : "Owner PIN changed"});
+    form.replaceChildren(h("h3",{},"Your recovery code"), h("div",{class:"money", id:"rCodeShow"},recovery),
+      h("p",{class:"mute"},"Write this code on paper. It is shown only once. If you forget the PIN, this code lets you set a new one."),
+      h("button",{type:"button", class:"primary", onclick:done},"I wrote it down"));
+  }}, forgot ? h("label",{class:"field"},"Recovery code (8 numbers)", code) : null,
+    h("label",{class:"field"},"New owner PIN (4 to 6 numbers)", pin), h("label",{class:"field"},"Repeat PIN", again),
+    err, ok);
+  return form;
 }
 
 function askPassword(title, then){
   if (!owner){
     return openSheet("Set owner PIN", h("div",{class:"stack"},
-      h("p",{class:"mute"},"Staff, Salary, Log and Settings open only with the owner PIN. Set it now."),
+      h("p",{class:"mute"},"Staff, Salary, Log and Settings open only with the owner PIN. Set it now. You will get a recovery code for a forgotten PIN."),
       ownerSetup(then)));
   }
   const pin = pinField("aPin");
@@ -5767,14 +5806,17 @@ function askPassword(title, then){
     e.preventDefault(); ok.disabled = true;
     if (Date.now() < owner.until) return fail("Too many wrong PINs. Wait 1 minute.");
     const good = owner.pin === await pinHash(pin.value, owner.salt);
-    const rec = {...owner, fails:good ? 0 : owner.fails+1, until:0};
-    if (rec.fails >= PIN_TRIES){ rec.fails = 0; rec.until = Date.now()+PIN_WAIT; }
-    owner = rec;
-    try { await save("owner/main", rec); } catch (x) { saveError(x); }
-    if (good) return then();
-    fail(rec.until ? "Too many wrong PINs. Wait 1 minute." : "Wrong PIN.");
+    if (good){
+      if (owner.fails){ owner = {...owner, fails:0, until:0}; try { await save("owner/main", owner); } catch (x) { saveError(x); } }
+      return then();
+    }
+    await countFail();
+    fail(owner.until ? "Too many wrong PINs. Wait 1 minute." : "Wrong PIN.");
     await logEvent({type:"login", result:"rejected", reason:"Wrong owner PIN"});
-  }}, h("label",{class:"field"},"Owner PIN", pin), err, ok));
+  }}, h("label",{class:"field"},"Owner PIN", pin), err, ok,
+    h("details",{}, h("summary",{},"Forgot PIN?"),
+      h("p",{class:"mute"},"Use the recovery code you wrote down when you set the PIN."),
+      ownerSetup(then, true))));
   pin.focus();
 }
 const ADMIN_IDLE = 180000;
@@ -5802,11 +5844,58 @@ function liveCard(){
   draw();
   return h("div",{class:"card"}, h("h3",{},"Live check (blink and head turn)"), text, btn);
 }
+/* ---------- backup and restore ---------- */
+/* The backup file holds every record and photo, unencrypted. Keep it private. The owner PIN is not part of it. */
+const BACKUP_PARTS = ["staff","months","settings","log","photos"];
+async function makeBackup(){
+  const data = {};
+  for (const c of BACKUP_PARTS) data[c] = await store.all(c);
+  const text = JSON.stringify({app:"attendance", version:1, at:Date.now(), data});
+  const name = "attendance-backup-"+dayKey(new Date())+".json";
+  const a = h("a",{href:URL.createObjectURL(new Blob([text],{type:"application/json"})), download:name});
+  document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  return Object.values(data.staff).length;
+}
+async function restoreBackup(file){
+  let b;
+  try { b = JSON.parse(await file.text()); } catch { throw new Error("This is not a backup file."); }
+  if (!b || b.app !== "attendance" || !b.data || typeof b.data !== "object") throw new Error("This is not an attendance backup file.");
+  let n = 0;
+  for (const c of BACKUP_PARTS){
+    const part = b.data[c];
+    if (!part || typeof part !== "object") continue;
+    for (const [id, v] of Object.entries(part)){
+      if (!/^[\w.-]+$/.test(id) || !v || typeof v !== "object") continue;
+      await save(c+"/"+id, v); n++;
+    }
+  }
+  await logEvent({type:"admin", result:"success", reason:"Backup restored ("+n+" records)"});
+  return n;
+}
+function backupCard(){
+  const state = h("p",{class:"mute", role:"status"},"Save a copy of all records and photos on this phone. Keep the file private: it is not locked.");
+  const pick = h("input",{id:"bkFile", type:"file", accept:".json,application/json", hidden:true, onchange:async () => {
+    const f = pick.files[0]; pick.value = "";
+    if (!f || !requireAdmin()) return;
+    state.textContent = "Restoring…";
+    try { const n = await restoreBackup(f); state.textContent = "✔ Restored "+n+" records. Opening again…"; setTimeout(() => location.reload(), 1200); }
+    catch (x) { state.textContent = x.message || "Restore failed."; }
+  }});
+  return h("div",{class:"card"}, h("h3",{},"Backup"), state,
+    h("button",{type:"button", class:"primary", onclick:async () => {
+      if (!requireAdmin()) return;
+      try { const n = await makeBackup(); state.textContent = "✔ Backup saved ("+n+" employees). Look in Downloads."; }
+      catch { state.textContent = "Backup failed."; }
+    }},"⬇ Save backup"),
+    h("button",{type:"button", onclick:() => requireAdmin() && pick.click()},"⬆ Restore from backup"), pick,
+    h("p",{class:"mute"},"Restore adds the saved records back and replaces the same ones. Save a backup every week."));
+}
 function ownerCard(){
   return h("div",{class:"card"}, h("h3",{},"Owner PIN"),
     h("p",{class:"mute"},"Staff, Salary, Log and Settings open only with this PIN. They lock after 3 minutes without a touch."),
     h("button",{type:"button", onclick:lockAdmin},"🔒 Lock now"),
-    h("button",{type:"button", onclick:() => openSheet("Change owner PIN", ownerSetup(() => { closeSheet(); toast("Owner PIN changed"); }))},"Change owner PIN"));
+    owner && !owner.rcode ? h("p",{class:"note"},"No recovery code yet. Tap Change owner PIN to get one.") : null,
+    h("button",{type:"button", onclick:() => openSheet("Change owner PIN", ownerSetup(() => { closeSheet(); toast("Owner PIN changed"); }))},"Change owner PIN and recovery code"));
 }
 /* ---------- employee's own report, opened with a 4-digit PIN ---------- */
 /* The PIN hides one employee's report from another while the app is locked. It does not encrypt records. */
@@ -5815,7 +5904,7 @@ function reportDoor(id){
   const list = activeStaff();
   const pick = h("select",{id:"rWho"}, h("option",{value:""},"Choose your name"), list.map(([x,s]) => h("option",{value:x}, s.empId+" · "+s.name)));
   pick.value = id || "";
-  const pin = h("input",{id:"rPin", type:"password", inputmode:"numeric", maxlength:4, autocomplete:"off"});
+  const pin = h("input",{id:"rPin", type:"password", inputmode:"numeric", maxlength:6, autocomplete:"off"});
   const err = h("p",{class:"note", hidden:true, role:"alert"});
   const ok = h("button",{type:"submit", class:"primary"},"Open my report");
   const fail = t => { err.textContent = t; err.hidden = false; ok.disabled = false; pin.value = ""; };
@@ -5823,9 +5912,11 @@ function reportDoor(id){
     e.preventDefault(); ok.disabled = true;
     const sid = pick.value, s = staff[sid];
     if (!s) return fail("Choose your name.");
-    if (!s.rpin) return fail("No PIN yet. Ask the owner to set it: Staff, Edit.");
     if (Date.now() < (s.runtil || 0)) return fail("Too many wrong PINs. Wait 1 minute.");
-    const good = s.rpin === await pinHash(pin.value, s.rsalt) || s.rpin === "p:"+s.rsalt+pin.value;
+    const byOwner = !!owner && !lockedOut() && owner.pin === await pinHash(pin.value, owner.salt);
+    if (!s.rpin && !byOwner) return fail("No PIN yet. Ask the owner to set it: Staff, Edit.");
+    const good = byOwner || s.rpin === await pinHash(pin.value, s.rsalt) || s.rpin === "p:"+s.rsalt+pin.value;
+    if (!good && owner) await countFail();
     const rec = {...s, rfails:good ? 0 : (s.rfails || 0)+1, runtil:0};
     if (rec.rfails >= PIN_TRIES){ rec.rfails = 0; rec.runtil = Date.now()+PIN_WAIT; }
     staff[sid] = rec;
@@ -5835,7 +5926,7 @@ function reportDoor(id){
     if (good) return showReport(sid);
     fail(rec.runtil ? "Too many wrong PINs. Wait 1 minute." : "Wrong PIN.");
     await logEvent({type:"report", sid, empId:s.empId, name:s.name, result:"rejected", reason:"Wrong report PIN"});
-  }}, h("label",{class:"field"},"Employee", pick), h("label",{class:"field"},"Your 4-digit PIN", pin), err, ok);
+  }}, h("label",{class:"field"},"Employee", pick), h("label",{class:"field"},"Employee PIN (or owner PIN)", pin), err, ok);
   openSheet("My report", form);
   if (id) pin.focus();
 }
@@ -6057,8 +6148,7 @@ function staffForm(id){
   const field = (t, el) => h("label",{class:"field"}, t, el);
   const err = h("p",{class:"note", hidden:true, role:"alert"});
   const ok = h("button",{type:"submit", class:"primary"}, id ? "Save changes" : "Register employee");
-  let stop = () => {};
-  const fail = t => { stop(); err.textContent = t; err.hidden = false; ok.disabled = false; };
+  const fail = t => { err.textContent = t; err.hidden = false; ok.disabled = false; };
   const form = h("form",{class:"stack", novalidate:true, onsubmit:async e => {
     e.preventDefault();
     if (!requireAdmin()) return;
@@ -6191,7 +6281,7 @@ function daySheet(id){
     h("p",{class:"mute"},"Tap a date to correct it or see its selfies."),
     x.rows.filter(d => d.k <= today).reverse().map(d => h("button",{type:"button", class:d.late ? "day late" : "day", onclick:() => editDay(id,d.k)},
       h("b",{}, toDate(d.k).toLocaleDateString("en-IN",{day:"numeric",month:"short"})),
-      h("span",{class:"mute"}, d.r?.in || d.r?.out ? fmtTime(d.r.in)+" – "+fmtTime(d.r.out) : "", d.late ? h("div",{},"⚠ "+d.late) : null, d.cut ? h("div",{},"Cut "+rs(d.cut)) : null, dueText(d.k,d.r) ? h("div",{},dueText(d.k,d.r)) : null),
+      h("span",{class:"mute"}, d.r?.in || d.r?.out ? fmtTime(d.r.in)+" – "+fmtTime(d.r.out) : "", d.late ? h("div",{},"⚠ "+d.late) : null, dueText(d.k,d.r) ? h("div",{},dueText(d.k,d.r)) : null),
       h("span",{class:"chip "+(d.st||"")}, d.st ? LABEL[d.st] : "Not marked"))));
 }
 function editDay(id, k){
@@ -6273,7 +6363,7 @@ const VIEWS = {
           h("div",{},h("span",{},"Check out"),h("b",{},fmtTime(r?.out))),
           h("div",{},h("span",{},"Working time"),h("b",{},worked(r)))),
         r?.vin ? h("div",{class:"mute"},[ "In: "+proof(r.vin), r.vout && "Out: "+proof(r.vout)].filter(Boolean).join(" · ")) : null,
-        late ? h("div",{class:"verdict bad"},"⚠ "+late+(cut && admin ? " · Cut "+rs(cut) : "")) : null,
+        late ? h("div",{class:"verdict bad"},"⚠ "+late+"") : null,
         dueText(k,r) ? h("div",{class:"mute"},dueText(k,r)) : null,
         rejects ? h("div",{class:"verdict bad"},"✖ "+rejects+" rejected attempt"+(rejects === 1 ? "" : "s")+" today") : null,
         h("button",{type:"button", class:next && !blocked ? "primary" : "", disabled:!next || blocked, onclick:() => startPunch(id,next)}, blocked ? LABEL[st]+" (set by Admin)" : next === "in" ? "📷 Check in" : next === "out" ? "📷 Check out" : "Done for today"),
@@ -6281,7 +6371,7 @@ const VIEWS = {
         admin ? h("div",{class:"two"},
           h("button",{type:"button", class:isHalf ? "on" : "", "aria-pressed":String(isHalf), onclick:() => adminToggle(id, k, isHalf ? "Half day removed" : "Half day set", x => { if (x.mark === "half") delete x.mark; else x.mark = "half"; return x; })}, isHalf ? "✔ Half day" : "Half day"),
           h("button",{type:"button", class:late ? "on" : "", "aria-pressed":String(!!late), onclick:() => adminToggle(id, k, late ? "Late mark removed" : "Marked late", x => { x.late = !late; if (!x.late) delete x.lcut; return x; })}, late ? "✔ Marked late" : "Mark late")) : null,
-          admin && late && (st === "present" || st === "half") ? h("button",{type:"button", class:cut ? "on" : "", onclick:() => lateCutSheet(id,k)}, cut ? "✔ Late cut −"+rs(cut)+" (change)" : "✂ Cut late payment") : null);
+          admin && late && (st === "present" || st === "half") ? h("button",{type:"button", class:cut ? "on" : "", onclick:() => lateCutSheet(id,k)}, cut ? "✔ Late cut set (change)" : "✂ Cut late payment") : null);
     });
     const filter = () => cards.forEach(c => c.hidden = !c.dataset.find.includes(search));
     const find = h("input",{id:"find", type:"search", placeholder:"Find by Employee ID or name", "aria-label":"Find by Employee ID or name", value:search, oninput:e => { search = e.target.value.trim().toLowerCase(); filter(); }});
@@ -6289,13 +6379,13 @@ const VIEWS = {
     return [bar, h("div",{class:"mute"}, count+" of "+list.length+" present today"),
       lates.length ? h("div",{class:"verdict bad"},"Late today: "+lates.join(", ")) : null,
       find, cards,
-      admin ? h("button",{type:"button", onclick:dailyReport},"Send today's report on WhatsApp") : null];
+      admin ? h("button",{type:"button", onclick:() => askPassword("Owner PIN for report", () => { dailyReport(); })},"Send today's report on WhatsApp") : null];
   },
   Staff(){
     const list = activeStaff();
     if (!list.length) return [empty("Each profile needs an Employee ID, face photo and salary.")];
     return [addButton(), list.map(([id,s]) => h("article",{class:"card"},
-      who(s, [s.empId+" · "+rs(s.pay)+(s.payType === "day" ? " per day" : " per month"), h("div",{},timeRange(s)), h("div",{},s.template ? "✔ Face registered" : "Face not registered"), h("div",{},s.rpin ? "✔ Report PIN set" : "Report PIN not set")],
+      who(s, [s.empId, h("div",{},timeRange(s)), h("div",{},s.template ? "✔ Face registered" : "Face not registered"), h("div",{},s.rpin ? "✔ Report PIN set" : "Report PIN not set")],
         h("button",{type:"button", onclick:() => staffForm(id)},"Edit"))))];
   },
   Salary(){
@@ -6309,18 +6399,16 @@ const VIEWS = {
     const sums = list.map(([id,s]) => [id,s,summary(id,viewMonth)]);
     const total = sums.reduce((t,[,,x]) => t+Math.round(x.earned), 0);
     return [head,
-      h("div",{class:"card"}, h("div",{class:"mute"},"Total salary earned"), h("div",{class:"money"},rs(total)),
-        h("div",{class:"mute"},"Counts attendance recorded so far. Past days with no entry are absent.")),
+      h("p",{class:"mute"},"Amounts are not shown here. Tap Report on an employee to see the money."),
       sums.map(([id,s,x]) => h("article",{class:"card"},
-        who(s, s.payType === "day" ? rs(s.pay)+" per day" : rs(s.pay)+" per month · "+rs2(x.rate)+" per day"),
-        h("div",{class:"money"},rs(x.earned)),
+        who(s, s.empId),
         h("div",{class:"row wraps"},
-          h("span",{class:"chip present"},"Present "+x.present), h("span",{class:"chip half"},"Half "+x.half+" · −"+rs(x.halfCut)),
-          h("span",{class:"chip absent"},"Absent "+x.absent+" · −"+rs(x.absentCut)), h("span",{class:x.late ? "chip absent" : "chip"},"Late "+x.late+(x.lateCut ? " · −"+rs(x.lateCut) : ""))),
-        h("div",{class:"two"}, h("button",{type:"button", onclick:() => daySheet(id)},"Day details"),
-          h("button",{type:"button", class:"primary", onclick:() => monthReport(id)},"WhatsApp report")))),
-      h("button",{type:"button", onclick:() => shareSheet("All staff salary",
-        ["*"+settings.shopName+"*","Salary summary · "+fmtMonth(viewMonth),"", ...sums.map(([,s,x]) => s.name+": "+rs(x.earned)+" (P "+x.present+", H "+x.half+", A "+x.absent+", Late "+x.late+(x.lateCut ? ", Late cut "+rs(x.lateCut) : "")+")"),"","*Total: "+rs(total)+"*"].join("\n"), settings.ownerPhone)},"Send all staff summary")];
+          h("span",{class:"chip present"},"Present "+x.present), h("span",{class:"chip half"},"Half "+x.half),
+          h("span",{class:"chip absent"},"Absent "+x.absent), h("span",{class:x.late ? "chip absent" : "chip"},"Late "+x.late)),
+        h("div",{class:"two"}, h("button",{type:"button", onclick:() => daySheet(id)},"Day details"), h("button",{type:"button", onclick:() => askPassword("Owner PIN for report", () => { showReport(id); })},"📄 Report"),
+          h("button",{type:"button", class:"primary", onclick:() => askPassword("Owner PIN for report", () => { monthReport(id); })},"WhatsApp report")))),
+      h("button",{type:"button", onclick:() => askPassword("Owner PIN for report", () => shareSheet("All staff salary",
+        ["*"+settings.shopName+"*","Salary summary · "+fmtMonth(viewMonth),"", ...sums.map(([,s,x]) => s.name+": "+rs(x.earned)+" (P "+x.present+", H "+x.half+", A "+x.absent+", Late "+x.late+(x.lateCut ? ", Late cut "+rs(x.lateCut) : "")+")"),"","*Total: "+rs(total)+"*"].join("\n"), settings.ownerPhone))},"Send all staff summary")];
   },
   Log(){ return logList(); },
   Settings(){
@@ -6359,7 +6447,7 @@ const VIEWS = {
       h("p",{class:"mute"},"Employees with their own time in Staff use that instead."),
       field("One day's pay = monthly salary ÷", div), field("Paid weekly off (monthly staff)", off),
       h("button",{type:"submit", class:"primary"},"Save settings"), state),
-      ownerCard(), liveCard(),
+      ownerCard(), backupCard(), liveCard(),
       h("p",{class:"mute"},"The owner PIN locks the screens only. Records are not encrypted and stay only in this browser.")];
   }
 };
