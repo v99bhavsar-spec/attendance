@@ -76,11 +76,13 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--card);border:1p
 th,td{border:1px solid var(--line);padding:6px;text-align:left}
 .entry{justify-content:space-between;text-align:left;font-weight:500;width:100%}
 .entry b{display:block} .why{font-size:.95rem;font-weight:500;margin-top:8px}
+.logo{width:56px;height:56px;border-radius:14px;object-fit:cover;display:block;margin-bottom:6px}
 </style></head><body>
 
 
 <div class="wrap">
   <header class="top">
+    <img id="shopLogo" class="logo" alt="" hidden>
     <h1 id="shop">Smart Attendance Pro</h1>
     <div class="clock" id="clock">--:--</div>
     <div class="mute" id="date"></div>
@@ -5134,7 +5136,7 @@ return a / b;`,pse=`
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const DEFAULTS = {shopName:"Sri Krishna Nx and Beauty Palace", ownerPhone:"", divisor:"month", weeklyOff:"none", outTime:"", inTime:"", grace:"0", threshold:"90", lateCut:""};
+const DEFAULTS = {shopName:"Sri Krishna Nx and Beauty Palace", ownerPhone:"", divisor:"month", weeklyOff:"none", outTime:"", inTime:"", grace:"0", threshold:"90", lateCut:"", logo:""};
 let staff = {}, months = {}, log = {}, settings = {...DEFAULTS};
 let disk = null, adminUntil = 0, logFilter = "all", search = "";
 let store = null, tab = "Today", viewMonth = monthKey(new Date()), stream = null, punch = null, lastDay = "", camSeq = 0;
@@ -5847,14 +5849,24 @@ function liveCard(){
 /* ---------- backup and restore ---------- */
 /* The backup file holds every record and photo, unencrypted. Keep it private. The owner PIN is not part of it. */
 const BACKUP_PARTS = ["staff","months","settings","log","photos"];
-async function makeBackup(){
+async function backupFile(){
   const data = {};
   for (const c of BACKUP_PARTS) data[c] = await store.all(c);
   const text = JSON.stringify({app:"attendance", version:1, at:Date.now(), data});
-  const name = "attendance-backup-"+dayKey(new Date())+".json";
-  const a = h("a",{href:URL.createObjectURL(new Blob([text],{type:"application/json"})), download:name});
+  return {file:new File([text], "attendance-backup-"+dayKey(new Date())+".json", {type:"application/json"}), count:Object.values(data.staff).length};
+}
+function downloadFile(file){
+  const a = h("a",{href:URL.createObjectURL(file), download:file.name});
   document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-  return Object.values(data.staff).length;
+}
+/* Opens the phone's share sheet (Gmail, Drive, WhatsApp). Saves a file in Downloads when sharing is not possible. */
+async function shareBackup(){
+  const {file, count} = await backupFile();
+  if (navigator.canShare && navigator.canShare({files:[file]})){
+    try { await navigator.share({files:[file], title:"Attendance backup"}); return {count, how:"shared"}; }
+    catch (x) { if (x && x.name === "AbortError") return {count, how:"cancelled"}; }
+  }
+  downloadFile(file); return {count, how:"saved"};
 }
 async function restoreBackup(file){
   let b;
@@ -5873,7 +5885,7 @@ async function restoreBackup(file){
   return n;
 }
 function backupCard(){
-  const state = h("p",{class:"mute", role:"status"},"Save a copy of all records and photos on this phone. Keep the file private: it is not locked.");
+  const state = h("p",{class:"mute", role:"status"},"Send a copy of all records and photos to your Gmail or Drive. Keep the file private: it is not locked.");
   const pick = h("input",{id:"bkFile", type:"file", accept:".json,application/json", hidden:true, onchange:async () => {
     const f = pick.files[0]; pick.value = "";
     if (!f || !requireAdmin()) return;
@@ -5884,11 +5896,47 @@ function backupCard(){
   return h("div",{class:"card"}, h("h3",{},"Backup"), state,
     h("button",{type:"button", class:"primary", onclick:async () => {
       if (!requireAdmin()) return;
-      try { const n = await makeBackup(); state.textContent = "✔ Backup saved ("+n+" employees). Look in Downloads."; }
+      try {
+        const r = await shareBackup();
+        state.textContent = r.how === "shared" ? "✔ Backup ready ("+r.count+" employees). Keep the sent file safe."
+          : r.how === "cancelled" ? "Backup was not sent. Tap again when ready."
+          : "✔ Backup saved ("+r.count+" employees). Look in Downloads and send it to Gmail or Drive.";
+      } catch { state.textContent = "Backup failed."; }
+    }},"📤 Backup and send (Gmail / Drive)"),
+    h("button",{type:"button", onclick:async () => {
+      if (!requireAdmin()) return;
+      try { const {file, count} = await backupFile(); downloadFile(file); state.textContent = "✔ Backup saved ("+count+" employees). Look in Downloads."; }
       catch { state.textContent = "Backup failed."; }
-    }},"⬇ Save backup"),
+    }},"⬇ Save in phone only"),
     h("button",{type:"button", onclick:() => requireAdmin() && pick.click()},"⬆ Restore from backup"), pick,
     h("p",{class:"mute"},"Restore adds the saved records back and replaces the same ones. Save a backup every week."));
+}
+/* ---------- shop logo ---------- */
+function paintLogo(){
+  const img = $("shopLogo"); if (!img) return;
+  if (settings.logo){ img.src = settings.logo; img.hidden = false; } else { img.hidden = true; img.removeAttribute("src"); }
+}
+function logoCard(){
+  const state = h("p",{class:"mute", role:"status"},"Your logo shows at the top of the app. Square pictures look best.");
+  const set = async logo => {
+    const before = settings; settings = {...settings, logo};
+    try { await save("settings/main", settings); paintLogo(); state.textContent = logo ? "✔ Logo saved." : "Logo removed."; }
+    catch (x) { settings = before; state.textContent = "Not saved."; saveError(x); }
+  };
+  const pick = h("input",{id:"logoFile", type:"file", accept:"image/*", hidden:true, onchange:() => {
+    const f = pick.files[0]; pick.value = ""; if (!f || !isAdmin()) return;
+    const url = URL.createObjectURL(f), im = new Image();
+    im.onload = () => {
+      const side = Math.min(im.naturalWidth, im.naturalHeight), c = document.createElement("canvas"); c.width = c.height = 192;
+      c.getContext("2d").drawImage(im, (im.naturalWidth-side)/2, (im.naturalHeight-side)/2, side, side, 0, 0, 192, 192);
+      URL.revokeObjectURL(url); set(c.toDataURL("image/png"));
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); state.textContent = "This picture could not be opened."; };
+    im.src = url;
+  }});
+  return h("div",{class:"card"}, h("h3",{},"Shop logo"), state,
+    h("button",{type:"button", onclick:() => isAdmin() && pick.click()},"🖼 Choose logo"), pick,
+    settings.logo ? h("button",{type:"button", onclick:() => set("")},"Remove logo") : null);
 }
 function ownerCard(){
   return h("div",{class:"card"}, h("h3",{},"Owner PIN"),
@@ -6144,6 +6192,7 @@ function staffForm(id){
     outTime:input("fOut","outTime",{type:"time"})
   };
   f.payType.value = s.payType;
+  if (id){ f.pay.value = ""; f.pay.placeholder = "Hidden. Type a new amount only to change it."; }
   const rpin = h("input",{id:"fRpin", type:"password", inputmode:"numeric", maxlength:4, autocomplete:"off"});
   const field = (t, el) => h("label",{class:"field"}, t, el);
   const err = h("p",{class:"note", hidden:true, role:"alert"});
@@ -6152,7 +6201,7 @@ function staffForm(id){
   const form = h("form",{class:"stack", novalidate:true, onsubmit:async e => {
     e.preventDefault();
     if (!requireAdmin()) return;
-    const rec = {empId:f.empId.value.trim().toUpperCase(), name:f.name.value.trim(), role:f.role.value.trim(), phone:f.phone.value.trim(), payType:f.payType.value, pay:Number(f.pay.value), joined:f.joined.value, inTime:f.inTime.value, outTime:f.outTime.value, photo, template:s.template, enrolledAt:s.enrolledAt, rpin:s.rpin, rsalt:s.rsalt, rfails:s.rfails, runtil:s.runtil};
+    const rec = {empId:f.empId.value.trim().toUpperCase(), name:f.name.value.trim(), role:f.role.value.trim(), phone:f.phone.value.trim(), payType:f.payType.value, pay:(id && f.pay.value === "") ? s.pay : Number(f.pay.value), joined:f.joined.value, inTime:f.inTime.value, outTime:f.outTime.value, photo, template:s.template, enrolledAt:s.enrolledAt, rpin:s.rpin, rsalt:s.rsalt, rfails:s.rfails, runtil:s.runtil};
     if (f.inTime.validity.badInput || f.outTime.validity.badInput) return fail("Finish the time, including AM or PM.");
     if (!/^[A-Z0-9-]{2,12}$/.test(rec.empId)) return fail("Employee ID: 2 to 12 letters, numbers or hyphens.");
     if (Object.entries(staff).some(([x,o]) => x !== id && o.empId === rec.empId)) return fail("Employee ID "+rec.empId+" is already used.");
@@ -6198,7 +6247,7 @@ function staffForm(id){
   }},
     img, h("div",{class:"two"}, take, upload), camBox,
     field("Employee ID", f.empId), field("Name", f.name), field("Work (optional)", f.role), field("WhatsApp number (optional)", f.phone),
-    field("Pay type", f.payType), field("Salary amount (₹)", f.pay), field("Joining date", f.joined),
+    field("Pay type", f.payType), field(id ? "Salary amount (₹): empty keeps the old one" : "Salary amount (₹)", f.pay), field("Joining date", f.joined),
     h("div",{class:"two"}, field("Incoming time", f.inTime), field("Outgoing time", f.outTime)),
     h("p",{class:"mute"},"Leave a time empty to use the shop time from Settings."),
     field(id && s.rpin ? "New report PIN (leave empty to keep)" : "Report PIN (4 numbers)", rpin),
@@ -6447,13 +6496,13 @@ const VIEWS = {
       h("p",{class:"mute"},"Employees with their own time in Staff use that instead."),
       field("One day's pay = monthly salary ÷", div), field("Paid weekly off (monthly staff)", off),
       h("button",{type:"submit", class:"primary"},"Save settings"), state),
-      ownerCard(), backupCard(), liveCard(),
+      logoCard(), ownerCard(), backupCard(), liveCard(),
       h("p",{class:"mute"},"The owner PIN locks the screens only. Records are not encrypted and stay only in this browser.")];
   }
 };
 function render(){
   if (!store) return;
-  $("shop").textContent = settings.shopName;
+  $("shop").textContent = settings.shopName; paintLogo();
   if (!isAdmin()) tab = "Today";
   $("tabs").replaceChildren(...Object.keys(VIEWS).map(n => h("button",{type:"button", "aria-current":n === tab ? "page" : null, onclick:() => {
     if (n !== "Today" && !isAdmin()) return adminLogin(n);
