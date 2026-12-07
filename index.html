@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-web="1"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style><meta name="theme-color" content="#201a2b"><meta name="robots" content="noindex"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Attendance"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png"><title>Smart Attendance Pro</title>
+<!doctype html><html lang="en" data-web="1"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style><meta name="theme-color" content="#201a2b"><meta name="robots" content="noindex"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Attendance"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png"><script>window.ACCESS={"id": "krishna", "salt": "fa16ffd2955ade6e", "iter": 120000, "hash": "7bd73e33a0beede64bd64abc9213dc87e793e1199dd8d7bd192656c66cb02f68"};</script><title>Smart Attendance Pro</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Figtree:wght@400;500;600;700&display=swap">
 <style>
 /* Layout: one phone-width column, today's register first, bottom tabs. */
@@ -5379,6 +5379,7 @@ async function start(){
     const [st, mo, se, lg] = await Promise.all(["staff","months","settings","log"].map(c => s.all(c)));
     const o = await s.get("owner/main"); owner = o && o.pin ? o : null;
     staff = st; months = mo; settings = {...DEFAULTS, ...(se.main || {})}; log = lg; store = s;
+    if (!await passGate()) return;
     render(); loadMatcher();
   } catch { $("view").replaceChildren(h("p",{class:"note", role:"alert"},"Records could not be read. Close the app and open it again.")); }
 }
@@ -5937,6 +5938,49 @@ function logoCard(){
   return h("div",{class:"card"}, h("h3",{},"Shop logo"), state,
     h("button",{type:"button", onclick:() => isAdmin() && pick.click()},"🖼 Choose logo"), pick,
     settings.logo ? h("button",{type:"button", onclick:() => set("")},"Remove logo") : null);
+}
+/* ---------- login ID gate (website copy only) ---------- */
+/* Keeps casual visitors out. It is not strong security: the page code can still be read. */
+async function accessHash(pw, salt, iter){
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({name:"PBKDF2", hash:"SHA-256", salt:new TextEncoder().encode(salt), iterations:iter}, key, 256);
+  return Array.from(new Uint8Array(bits), x => x.toString(16).padStart(2,"0")).join("");
+}
+async function passGate(){
+  const A = window.ACCESS; if (!A) return true;
+  let g = await store.get("gate/main");
+  if (g && g.ok && g.hash === A.hash) return true;
+  g = {ok:false, hash:A.hash, fails:(g && g.fails) || 0, until:(g && g.until) || 0};
+  $("tabs").replaceChildren();
+  return new Promise(done => {
+    const id = h("input",{id:"gId", autocomplete:"username", autocapitalize:"none", maxlength:40});
+    const pw = h("input",{id:"gPw", type:"password", autocomplete:"current-password", maxlength:40});
+    const err = h("p",{class:"note", hidden:true, role:"alert"});
+    const ok = h("button",{type:"submit", class:"primary"},"Open app");
+    const fail = t => { err.textContent = t; err.hidden = false; ok.disabled = false; pw.value = ""; };
+    $("view").replaceChildren(h("form",{class:"card stack", novalidate:true, onsubmit:async e => {
+      e.preventDefault(); ok.disabled = true; err.hidden = true;
+      if (Date.now() < g.until) return fail("Too many wrong tries. Wait 1 minute.");
+      let good = false, asOwner = false;
+      try {
+        if (owner && pw.value && owner.pin === await pinHash(pw.value, owner.salt)){ good = true; asOwner = true; }
+        else if (id.value.trim().toLowerCase() === A.id && await accessHash(pw.value, A.salt, A.iter) === A.hash) good = true;
+      } catch { return fail("This phone could not check the password. Update Chrome and try again."); }
+      if (!good){
+        g.fails++; if (g.fails >= PIN_TRIES){ g.fails = 0; g.until = Date.now()+PIN_WAIT; }
+        try { await save("gate/main", g); } catch {}
+        return fail(g.until > Date.now() ? "Too many wrong tries. Wait 1 minute." : "Wrong Login ID or password.");
+      }
+      try { await save("gate/main", {ok:true, hash:A.hash, fails:0, until:0}); } catch (x) { ok.disabled = false; return saveError(x); }
+      if (asOwner) adminUntil = Date.now()+ADMIN_IDLE;
+      done(true);
+    }}, h("h3",{},"Login"),
+      h("label",{class:"field"},"Login ID", id), h("label",{class:"field"},"Password", pw),
+      err, ok,
+      h("details",{}, h("summary",{},"Forgot password?"),
+        h("p",{class:"mute"},"Owner: leave Login ID empty and type your owner PIN in the Password box. It opens the whole app."),
+        h("p",{class:"mute"},"Staff: ask the owner for the Login ID and password."))));
+  });
 }
 function ownerCard(){
   return h("div",{class:"card"}, h("h3",{},"Owner PIN"),
