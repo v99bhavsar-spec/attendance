@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-web="1"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style><meta name="theme-color" content="#201a2b"><meta name="robots" content="noindex"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Attendance"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png"><script>window.ACCESS={"users": [{"id": "krishna", "salt": "fa16ffd2955ade6e", "iter": 120000, "hash": "7bd73e33a0beede64bd64abc9213dc87e793e1199dd8d7bd192656c66cb02f68"}, {"id": "vishal", "salt": "b2b875ad2a8f116f", "iter": 120000, "hash": "7c2a82684674949edc65d09f7fe6ca1927b18feb7bbdf32670906a8ddb62a6cd"}]};</script><title>Smart Attendance Pro</title>
+<!doctype html><html lang="en" data-web="1"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style><meta name="theme-color" content="#201a2b"><meta name="robots" content="noindex"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Attendance"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png"><script>window.ACCESS={"users": [{"id": "vishal", "salt": "b2b875ad2a8f116f", "iter": 120000, "hash": "e5d151bd62e2aa32a2dfb36d0d0670ba966dc61b476efdc75c6739d771bf9e33"}, {"id": "krishna", "salt": "fa16ffd2955ade6e", "iter": 120000, "hash": "1e82cdfc765d595e48ab420733ef0f37bdb5a56ac7808e7d5deda9624e8a69ba"}]};</script><title>Smart Attendance Pro</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Figtree:wght@400;500;600;700&display=swap">
 <style>
 /* Layout: one phone-width column, today's register first, bottom tabs. */
@@ -5294,6 +5294,7 @@ async function openDisk(){
   return {
     get:path => run("readonly", o => o.get(path)),
     put:(path, v) => run("readwrite", o => o.put(v, path)),
+    del:path => run("readwrite", o => o.delete(path)),
     async range(prefix){
       const r = IDBKeyRange.bound(prefix, prefix+"￿");
       const [keys, vals] = await run("readonly", o => [o.getAllKeys(r), o.getAll(r)]);
@@ -5355,23 +5356,25 @@ async function logEvent(event, photo){
    and saving an encryption key is a step that some in-app previews refuse. */
 const within = (ms, task) => Promise.race([task, new Promise((_, no) => setTimeout(no, ms, new Error("timeout")))]);
 async function openStore(){
-  const make = (mode, get, set, range) => ({mode, get, set,
+  const make = (mode, get, set, range, del) => ({mode, get, set, del,
     async all(coll){ const out = {}; for (const [path, v] of await range(coll+"/")) out[path.slice(coll.length+1)] = v; return out; }});
   const copy = v => JSON.parse(JSON.stringify(v));
   try {
     const d = await within(5000, openDisk());
     await within(5000, d.put("meta/probe", 1));
-    return make("device", async path => (await d.get(path)) || null, (path, v) => d.put(path, copy(v)), d.range);
+    return make("device", async path => (await d.get(path)) || null, (path, v) => d.put(path, copy(v)), d.range, d.del);
   } catch {}
   try {
     localStorage.setItem("sa-probe", "1"); localStorage.removeItem("sa-probe");
     const read = path => JSON.parse(localStorage.getItem("sa:"+path));
     return make("device", async path => read(path), async (path, v) => localStorage.setItem("sa:"+path, JSON.stringify(v)),
-      async prefix => Object.keys(localStorage).filter(k => k.startsWith("sa:"+prefix)).map(k => [k.slice(3), read(k.slice(3))]));
+      async prefix => Object.keys(localStorage).filter(k => k.startsWith("sa:"+prefix)).map(k => [k.slice(3), read(k.slice(3))]),
+      async path => localStorage.removeItem("sa:"+path));
   } catch {}
   const memory = new Map();
   return make("memory", async path => memory.get(path) || null, async (path, v) => { memory.set(path, copy(v)); },
-    async prefix => [...memory].filter(([k]) => k.startsWith(prefix)));
+    async prefix => [...memory].filter(([k]) => k.startsWith(prefix)),
+    async path => { memory.delete(path); });
 }
 async function start(){
   try {
@@ -5765,7 +5768,8 @@ async function countFail(){
 }
 /* Set or change the owner PIN. With `forgot`, the recovery code must match first. A new recovery code is shown once. */
 function ownerSetup(done, forgot){
-  const pin = pinField(forgot ? "fgPin" : "oPin"), again = pinField(forgot ? "fgPin2" : "oPin2");
+  const pin = pinField(forgot ? "fgPin" : "oPin"), again = pinField(forgot ? "fgPin2" : "oPin2"); pin.maxLength = again.maxLength = 4;
+  pin.maxLength = again.maxLength = 4;
   const code = forgot ? pinField("fgCode") : null;
   if (code) code.maxLength = 8;
   const err = h("p",{class:"note", hidden:true, role:"alert"});
@@ -5778,7 +5782,7 @@ function ownerSetup(done, forgot){
       if (lockedOut()) return fail("Too many wrong tries. Wait 1 minute.");
       if (!owner.rcode || owner.rcode !== await pinHash(code.value.trim(), owner.salt+"r")){ await countFail(); await logEvent({type:"login", result:"rejected", reason:"Wrong recovery code"}); return fail(owner.until ? "Too many wrong tries. Wait 1 minute." : "Wrong recovery code."); }
     }
-    if (!/^\d{4,6}$/.test(pin.value)) return fail("PIN: 4 to 6 numbers.");
+    if (!/^\d{4}$/.test(pin.value)) return fail("PIN: exactly 4 numbers.");
     if (pin.value !== again.value) return fail("The two PINs are different.");
     const salt = newId(), recovery = newCode();
     const rec = {salt, pin:await pinHash(pin.value, salt), rcode:await pinHash(recovery, salt+"r"), fails:0, until:0};
@@ -5790,7 +5794,7 @@ function ownerSetup(done, forgot){
       h("p",{class:"mute"},"Write this code on paper. It is shown only once. If you forget the PIN, this code lets you set a new one."),
       h("button",{type:"button", class:"primary", onclick:done},"I wrote it down"));
   }}, forgot ? h("label",{class:"field"},"Recovery code (8 numbers)", code) : null,
-    h("label",{class:"field"},"New owner PIN (4 to 6 numbers)", pin), h("label",{class:"field"},"Repeat PIN", again),
+    h("label",{class:"field"},"New owner PIN (4 numbers)", pin), h("label",{class:"field"},"Repeat PIN", again),
     err, ok);
   return form;
 }
@@ -5954,8 +5958,7 @@ async function passGate(){
   g = {ok:false, hash:"", fails:(g && g.fails) || 0, until:(g && g.until) || 0};
   $("tabs").replaceChildren();
   return new Promise(done => {
-    const id = h("input",{id:"gId", name:"username", type:"text", autocomplete:"username", autocapitalize:"none", autocorrect:"off", spellcheck:false, maxlength:40});
-    const pw = h("input",{id:"gPw", name:"password", type:"password", autocomplete:"current-password", maxlength:40});
+    const pw = h("input",{id:"gPw", name:"password", type:"password", inputmode:"numeric", autocomplete:"current-password", maxlength:6});
     const err = h("p",{class:"note", hidden:true, role:"alert"});
     const ok = h("button",{type:"submit", class:"primary"},"Open app");
     const fail = t => { err.textContent = t; err.hidden = false; ok.disabled = false; pw.value = ""; };
@@ -5965,24 +5968,61 @@ async function passGate(){
       let good = false, asOwner = false, who = "";
       try {
         if (owner && pw.value && owner.pin === await pinHash(pw.value, owner.salt)){ good = true; asOwner = true; }
-        else { const u = users.find(x => x.id === id.value.trim().toLowerCase()); if (u && await accessHash(pw.value, u.salt, u.iter) === u.hash){ good = true; who = u.hash; } }
+        else if (/^\d{4}$/.test(pw.value)){ for (const u of users) if (await accessHash(pw.value, u.salt, u.iter) === u.hash){ good = true; who = u.hash; break; } }
       } catch { return fail("This phone could not check the password. Update Chrome and try again."); }
       if (!good){
         g.fails++; if (g.fails >= PIN_TRIES){ g.fails = 0; g.until = Date.now()+PIN_WAIT; }
         try { await save("gate/main", g); } catch {}
-        return fail(g.until > Date.now() ? "Too many wrong tries. Wait 1 minute." : "Wrong Login ID or password.");
+        return fail(g.until > Date.now() ? "Too many wrong tries. Wait 1 minute." : "Wrong PIN.");
       }
       try { await save("gate/main", {ok:true, hash:asOwner ? users[0].hash : who, fails:0, until:0}); } catch (x) { ok.disabled = false; return saveError(x); }
       if (asOwner) adminUntil = Date.now()+ADMIN_IDLE;
-      else try { if (window.PasswordCredential) navigator.credentials.store(new PasswordCredential({id:id.value.trim(), password:pw.value, name:"Attendance"})).catch(() => {}); } catch {}
+      else try { if (window.PasswordCredential) navigator.credentials.store(new PasswordCredential({id:"attendance", password:pw.value, name:"Attendance"})).catch(() => {}); } catch {}
       done(true);
     }}, h("h3",{},"Login"),
-      h("label",{class:"field"},"Login ID", id), h("label",{class:"field"},"Password", pw),
+      h("label",{class:"field"},"Login PIN (4 numbers)", pw),
       err, ok,
-      h("details",{}, h("summary",{},"Forgot password?"),
-        h("p",{class:"mute"},"Owner: leave Login ID empty and type your owner PIN in the Password box. It opens the whole app."),
-        h("p",{class:"mute"},"Staff: ask the owner for the Login ID and password."))));
+      h("details",{}, h("summary",{},"Forgot PIN?"),
+        h("p",{class:"mute"},"Owner: type your owner PIN here. It opens the whole app."),
+        h("p",{class:"mute"},"Staff: ask the owner for the Login PIN."))));
   });
+}
+/* ---------- delete all data ---------- */
+const WIPE_PARTS = ["staff","months","settings","log","photos"];
+async function wipeAll(){
+  for (const c of WIPE_PARTS) for (const path of Object.keys(await store.all(c))) await store.del(c+"/"+path);
+  staff = {}; months = {}; log = {}; settings = {...DEFAULTS};
+  paintLogo();
+}
+function wipeSheet(){
+  const days = Object.values(months).reduce((n, m) => n + Object.keys(m.days || {}).length, 0);
+  const word = h("input",{id:"wipeWord", autocomplete:"off", autocapitalize:"characters", placeholder:"DELETE"});
+  const pin = pinField("wipePin");
+  const err = h("p",{class:"note", hidden:true, role:"alert"});
+  const go = h("button",{type:"submit", class:"danger"},"Delete everything");
+  const fail = t => { err.textContent = t; err.hidden = false; go.disabled = false; };
+  const sent = h("p",{class:"mute", role:"status"});
+  openSheet("Delete all data", h("div",{class:"stack"},
+    h("p",{},"This deletes from this phone:"),
+    h("p",{class:"mute", style:"white-space:pre-line"},"• "+Object.keys(staff).length+" employees and their photos\n• "+days+" days of attendance\n• the activity log, settings, shop name and logo"),
+    h("p",{class:"mute"},"It cannot be undone. Your owner PIN and the Login ID stay."),
+    h("button",{type:"button", onclick:async () => {
+      try { const r = await shareBackup(); sent.textContent = r.how === "cancelled" ? "Backup was not sent." : "✔ Backup ready. Keep the file safe."; } catch { sent.textContent = "Backup failed."; }
+    }},"📤 Backup first (recommended)"), sent,
+    h("form",{class:"stack", novalidate:true, onsubmit:async e => {
+      e.preventDefault(); go.disabled = true; err.hidden = true;
+      if (lockedOut()) return fail("Too many wrong tries. Wait 1 minute.");
+      if (word.value.trim() !== "DELETE") return fail("Type the word DELETE.");
+      if (owner.pin !== await pinHash(pin.value, owner.salt)){ await countFail(); return fail(owner.until ? "Too many wrong tries. Wait 1 minute." : "Wrong owner PIN."); }
+      try { await wipeAll(); } catch (x) { return fail("Could not delete everything. Try again."); }
+      await logEvent({type:"admin", result:"success", reason:"All data deleted"});
+      closeSheet(); toast("All data deleted"); render();
+    }}, h("label",{class:"field"},"Type DELETE to confirm", word), h("label",{class:"field"},"Owner PIN", pin), err, go)));
+}
+function wipeCard(){
+  return h("div",{class:"card"}, h("h3",{},"Delete all data"),
+    h("p",{class:"mute"},"Removes every employee, photo and record from this phone. Take a backup first."),
+    h("button",{type:"button", class:"danger", onclick:() => requireAdmin() && owner && wipeSheet()},"🗑 Delete all data…"));
 }
 function ownerCard(){
   return h("div",{class:"card"}, h("h3",{},"Owner PIN"),
@@ -6542,7 +6582,7 @@ const VIEWS = {
       h("p",{class:"mute"},"Employees with their own time in Staff use that instead."),
       field("One day's pay = monthly salary ÷", div), field("Paid weekly off (monthly staff)", off),
       h("button",{type:"submit", class:"primary"},"Save settings"), state),
-      logoCard(), ownerCard(), backupCard(), liveCard(),
+      logoCard(), ownerCard(), backupCard(), wipeCard(), liveCard(),
       h("p",{class:"mute"},"The owner PIN locks the screens only. Records are not encrypted and stay only in this browser.")];
   }
 };
