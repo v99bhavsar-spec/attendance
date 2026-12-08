@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-web="1"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style><meta name="theme-color" content="#201a2b"><meta name="robots" content="noindex"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Attendance"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png"><script>window.ACCESS={"id": "krishna", "salt": "fa16ffd2955ade6e", "iter": 120000, "hash": "7bd73e33a0beede64bd64abc9213dc87e793e1199dd8d7bd192656c66cb02f68"};</script><title>Smart Attendance Pro</title>
+<!doctype html><html lang="en" data-web="1"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style><meta name="theme-color" content="#201a2b"><meta name="robots" content="noindex"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Attendance"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png"><script>window.ACCESS={"users": [{"id": "krishna", "salt": "fa16ffd2955ade6e", "iter": 120000, "hash": "7bd73e33a0beede64bd64abc9213dc87e793e1199dd8d7bd192656c66cb02f68"}, {"id": "vishal", "salt": "b2b875ad2a8f116f", "iter": 120000, "hash": "7c2a82684674949edc65d09f7fe6ca1927b18feb7bbdf32670906a8ddb62a6cd"}]};</script><title>Smart Attendance Pro</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Figtree:wght@400;500;600;700&display=swap">
 <style>
 /* Layout: one phone-width column, today's register first, bottom tabs. */
@@ -5948,31 +5948,33 @@ async function accessHash(pw, salt, iter){
 }
 async function passGate(){
   const A = window.ACCESS; if (!A) return true;
+  const users = A.users;
   let g = await store.get("gate/main");
-  if (g && g.ok && g.hash === A.hash) return true;
-  g = {ok:false, hash:A.hash, fails:(g && g.fails) || 0, until:(g && g.until) || 0};
+  if (g && g.ok && users.some(u => u.hash === g.hash)) return true;
+  g = {ok:false, hash:"", fails:(g && g.fails) || 0, until:(g && g.until) || 0};
   $("tabs").replaceChildren();
   return new Promise(done => {
-    const id = h("input",{id:"gId", autocomplete:"username", autocapitalize:"none", maxlength:40});
-    const pw = h("input",{id:"gPw", type:"password", autocomplete:"current-password", maxlength:40});
+    const id = h("input",{id:"gId", name:"username", type:"text", autocomplete:"username", autocapitalize:"none", autocorrect:"off", spellcheck:false, maxlength:40});
+    const pw = h("input",{id:"gPw", name:"password", type:"password", autocomplete:"current-password", maxlength:40});
     const err = h("p",{class:"note", hidden:true, role:"alert"});
     const ok = h("button",{type:"submit", class:"primary"},"Open app");
     const fail = t => { err.textContent = t; err.hidden = false; ok.disabled = false; pw.value = ""; };
-    $("view").replaceChildren(h("form",{class:"card stack", novalidate:true, onsubmit:async e => {
+    $("view").replaceChildren(h("form",{class:"card stack", method:"post", action:"#", novalidate:true, onsubmit:async e => {
       e.preventDefault(); ok.disabled = true; err.hidden = true;
       if (Date.now() < g.until) return fail("Too many wrong tries. Wait 1 minute.");
-      let good = false, asOwner = false;
+      let good = false, asOwner = false, who = "";
       try {
         if (owner && pw.value && owner.pin === await pinHash(pw.value, owner.salt)){ good = true; asOwner = true; }
-        else if (id.value.trim().toLowerCase() === A.id && await accessHash(pw.value, A.salt, A.iter) === A.hash) good = true;
+        else { const u = users.find(x => x.id === id.value.trim().toLowerCase()); if (u && await accessHash(pw.value, u.salt, u.iter) === u.hash){ good = true; who = u.hash; } }
       } catch { return fail("This phone could not check the password. Update Chrome and try again."); }
       if (!good){
         g.fails++; if (g.fails >= PIN_TRIES){ g.fails = 0; g.until = Date.now()+PIN_WAIT; }
         try { await save("gate/main", g); } catch {}
         return fail(g.until > Date.now() ? "Too many wrong tries. Wait 1 minute." : "Wrong Login ID or password.");
       }
-      try { await save("gate/main", {ok:true, hash:A.hash, fails:0, until:0}); } catch (x) { ok.disabled = false; return saveError(x); }
+      try { await save("gate/main", {ok:true, hash:asOwner ? users[0].hash : who, fails:0, until:0}); } catch (x) { ok.disabled = false; return saveError(x); }
       if (asOwner) adminUntil = Date.now()+ADMIN_IDLE;
+      else try { if (window.PasswordCredential) navigator.credentials.store(new PasswordCredential({id:id.value.trim(), password:pw.value, name:"Attendance"})).catch(() => {}); } catch {}
       done(true);
     }}, h("h3",{},"Login"),
       h("label",{class:"field"},"Login ID", id), h("label",{class:"field"},"Password", pw),

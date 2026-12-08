@@ -1,5 +1,5 @@
 /* keeps the app on the phone so it opens fast and without internet; records are stored separately */
-const CACHE = "attendance-8eb10bacac56";
+const CACHE = "attendance-6e1b5218750d";
 const FILES = ["./", "icon-180.png", "icon-192.png", "icon-512.png", "index.html", "manifest.webmanifest"];
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE)
   .then(c => c.addAll(FILES.map(f => new Request(f, {cache:"reload"})))).then(() => self.skipWaiting())));
