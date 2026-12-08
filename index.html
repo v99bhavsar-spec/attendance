@@ -6024,6 +6024,43 @@ function wipeCard(){
     h("p",{class:"mute"},"Removes every employee, photo and record from this phone. Take a backup first."),
     h("button",{type:"button", class:"danger", onclick:() => requireAdmin() && owner && wipeSheet()},"🗑 Delete all data…"));
 }
+/* ---------- bulk backdated entry ---------- */
+function bulkSheet(id){
+  const today = dayKey(new Date()), s = staff[id];
+  const from = h("input",{id:"bkFrom", type:"date", max:today, value:(s.joined && s.joined <= today) ? s.joined : today});
+  const to = h("input",{id:"bkTo", type:"date", max:today, value:today});
+  const st = h("select",{id:"bkStatus"}, [["present","Present"],["half","Half day"],["absent","Absent"],["holiday","Paid holiday"]].map(([v,t]) => h("option",{value:v},t)));
+  const skip = h("input",{id:"bkSkip", type:"checkbox", checked:true});
+  const why = h("input",{id:"bkWhy", maxlength:120, value:"Backdated entry"});
+  const err = h("p",{class:"note", hidden:true, role:"alert"});
+  const fail = t => { err.textContent = t; err.hidden = false; };
+  openSheet("Fill many days · "+s.name,
+    h("p",{class:"mute"},"Pick the dates and one status. Then change only the odd days (leave, half day, late) in Day details."),
+    h("div",{class:"two"}, h("label",{class:"field"},"From",from), h("label",{class:"field"},"To",to)),
+    h("label",{class:"field"},"Status for all these days",st),
+    h("label",{class:"field"}, skip, " Keep days that are already filled"),
+    h("label",{class:"field"},"Reason (saved in the log)",why), err,
+    h("button",{type:"button", class:"primary", onclick:async () => {
+      err.hidden = true;
+      if (!requireAdmin()) return;
+      if (!from.value || !to.value) return fail("Choose both dates.");
+      if (from.value > to.value) return fail("The From date must come before the To date.");
+      if (to.value > today) return fail("Future dates are not allowed.");
+      if (!why.value.trim()) return fail("Write the reason. It is saved in the log.");
+      const days = []; const d = toDate(from.value);
+      while (dayKey(d) <= to.value && days.length < 62){ days.push(dayKey(d)); d.setDate(d.getDate()+1); }
+      if (dayKey(d) <= to.value) return fail("Choose 62 days or fewer at a time.");
+      let n = 0, kept = 0;
+      for (const k of days){
+        const old = recOf(id,k);
+        if (skip.checked && old && (old.in || old.out || old.mark)){ kept++; continue; }
+        if (await changeDay(id, k, () => ({mark:st.value}))) n++; else return;
+      }
+      await adminLog(id, "Backdated entry "+fmtDay(days[0])+" to "+fmtDay(days[days.length-1])+" ("+LABEL[st.value]+", "+n+" days): "+why.value.trim());
+      daySheet(id); toast(n+" days saved"+(kept ? ", "+kept+" kept" : ""));
+    }},"Save all days"),
+    h("button",{type:"button", onclick:() => daySheet(id)},"Back"));
+}
 function ownerCard(){
   return h("div",{class:"card"}, h("h3",{},"Owner PIN"),
     h("p",{class:"mute"},"Staff, Salary, Log and Settings open only with this PIN. They lock after 3 minutes without a touch."),
@@ -6413,7 +6450,7 @@ function reviewSheet(aid){
 function daySheet(id){
   const x = summary(id, viewMonth), today = dayKey(new Date());
   openSheet(staff[id].name+" · "+fmtMonth(viewMonth),
-    h("p",{class:"mute"},"Tap a date to correct it or see its selfies."),
+    h("p",{class:"mute"},"Tap a date to correct it or see its selfies."), h("button",{type:"button", id:"bulkBtn", onclick:() => requireAdmin() && bulkSheet(id)},"🗓 Fill many days (backdated)"),
     x.rows.filter(d => d.k <= today).reverse().map(d => h("button",{type:"button", class:d.late ? "day late" : "day", onclick:() => editDay(id,d.k)},
       h("b",{}, toDate(d.k).toLocaleDateString("en-IN",{day:"numeric",month:"short"})),
       h("span",{class:"mute"}, d.r?.in || d.r?.out ? fmtTime(d.r.in)+" – "+fmtTime(d.r.out) : "", d.late ? h("div",{},"⚠ "+d.late) : null, dueText(d.k,d.r) ? h("div",{},dueText(d.k,d.r)) : null),
