@@ -5751,6 +5751,7 @@ async function pinHash(pin, salt){
     return "s:"+Array.from(new Uint8Array(b), x => x.toString(16).padStart(2,"0")).join("");
   } catch { return "p:"+salt+pin; }
 }
+const eyeField = input => { input.style.flex = "1"; const b = h("button",{type:"button", "aria-label":"Show or hide", class:"eye", style:"flex:0 0 auto;width:auto;padding:0 14px", onclick:() => { input.type = input.type === "password" ? "text" : "password"; }},"👁"); return h("div",{class:"row"}, input, b); };
 const pinField = id => h("input",{id, type:"password", inputmode:"numeric", maxlength:6, autocomplete:"off"});
 
 const newCode = () => {
@@ -5758,6 +5759,7 @@ const newCode = () => {
   try { crypto.getRandomValues(a); } catch { a[0] = Math.random()*1e9; a[1] = Math.random()*1e9; }
   return String(a[0] % 10000).padStart(4,"0")+String(a[1] % 10000).padStart(4,"0");
 };
+let recoveredUntil = 0;
 const lockedOut = () => owner && Date.now() < owner.until;
 /* Count a wrong PIN or recovery code. Five in a row pause for a minute. */
 async function countFail(){
@@ -5770,7 +5772,7 @@ async function countFail(){
 function ownerSetup(done, forgot, token){
   const pin = pinField(forgot ? "fgPin" : "oPin"), again = pinField(forgot ? "fgPin2" : "oPin2"); pin.maxLength = again.maxLength = 4;
   pin.maxLength = again.maxLength = 4;
-  const code = forgot && !token ? h("input",{id:"fgCode", type:"password", autocomplete:"off"}) : null;
+  const code = forgot && !token ? h("input",{id:"fgCode", type:"password", autocomplete:"off", autocapitalize:"none", autocorrect:"off", spellcheck:"false"}) : null;
   const err = h("p",{class:"note", hidden:true, role:"alert"});
   const ok = h("button",{type:"submit", class:"primary"},"Save owner PIN");
   let stop = () => {};
@@ -5779,7 +5781,7 @@ function ownerSetup(done, forgot, token){
     e.preventDefault(); ok.disabled = true; err.hidden = true;
     if (forgot){
       if (lockedOut()) return fail("Too many wrong tries. Wait 1 minute.");
-      const good = token ? await tokenValid(token) : (owner.rcode && owner.rcode === await pinHash(code.value.trim(), owner.salt+"r")) || await recoveryOk(code.value);
+      const good = token === "recovered" ? Date.now() < recoveredUntil : token ? await tokenValid(token) : (owner.rcode && owner.rcode === await pinHash(code.value.trim(), owner.salt+"r")) || await recoveryOk(code.value.trim());
       if (!good){ await countFail(); await logEvent({type:"login", result:"rejected", reason:token ? "Reset link expired" : "Wrong recovery code"}); return fail(token ? "This link has expired. Ask for a new one." : owner.until ? "Too many wrong tries. Wait 1 minute." : "Wrong recovery code."); }
     }
     if (!/^\d{4}$/.test(pin.value)) return fail("PIN: exactly 4 numbers.");
@@ -5798,7 +5800,7 @@ function ownerSetup(done, forgot, token){
         catch (x) { if (!x || x.name !== "AbortError") toast("Could not open Gmail. Write the code on paper."); }
       }},"📤 Send code to my Gmail"),
       h("button",{type:"button", class:"primary", onclick:done},"I wrote it down"));
-  }}, code ? h("label",{class:"field"},"Recovery code (8 numbers) or recovery password", code) : null,
+  }}, code ? h("label",{class:"field"},"Recovery code (8 numbers) or recovery password", eyeField(code)) : null,
     h("label",{class:"field"},"New owner PIN (4 numbers)", pin), h("label",{class:"field"},"Repeat PIN", again),
     err, ok);
   return form;
@@ -5828,7 +5830,7 @@ function askPassword(title, then){
   }}, h("label",{class:"field"},"Owner PIN", pin), err, ok,
     h("details",{}, h("summary",{},"Forgot PIN?"),
       h("p",{class:"mute"},"Use the recovery code you wrote down when you set the PIN, or the owner's recovery password."),
-      ownerSetup(then, true), mailResetBox())));
+      ownerSetup(then, true))));
   pin.focus();
 }
 const ADMIN_IDLE = 180000;
@@ -5972,19 +5974,22 @@ async function passGate(){
     const err = h("p",{class:"note", hidden:true, role:"alert"});
     const ok = h("button",{type:"submit", class:"primary"},"Open app");
     const fail = t => { err.textContent = t; err.hidden = false; ok.disabled = false; pw.value = ""; };
-    const rec = h("input",{id:"gRec", type:"password", autocomplete:"off", placeholder:"Recovery password"});
+    const rec = h("input",{id:"gRec", type:"password", autocomplete:"off", placeholder:"Recovery password", autocapitalize:"none", autocorrect:"off", spellcheck:"false"});
     const recGo = h("button",{type:"button", id:"gRecGo", onclick:async () => {
       err.hidden = true;
       if (Date.now() < g.until) return fail("Too many wrong tries. Wait 1 minute.");
-      if (!await recoveryOk(rec.value)){
+      if (!await recoveryOk(rec.value.trim())){
         g.fails++; if (g.fails >= PIN_TRIES){ g.fails = 0; g.until = Date.now()+PIN_WAIT; }
         try { await save("gate/main", g); } catch {}
         rec.value = ""; return fail(g.until > Date.now() ? "Too many wrong tries. Wait 1 minute." : "Wrong recovery password.");
       }
       try { await save("gate/main", {ok:true, hash:users[0].hash, fails:0, until:0}); } catch (x) { return saveError(x); }
-      adminUntil = Date.now()+ADMIN_IDLE;
+      adminUntil = Date.now()+ADMIN_IDLE; recoveredUntil = Date.now()+600000;
       try { await logEvent({type:"login", result:"success", reason:"Recovery password used"}); } catch {}
       done(true);
+      setTimeout(() => openSheet("Set a new owner PIN", h("div",{class:"stack"},
+        h("p",{class:"mute"},"Recovery password accepted. Choose a new 4 number PIN. You will get a new recovery code."),
+        ownerSetup(() => { closeSheet(); toast("Owner PIN changed"); }, true, "recovered"))), 700);
     }},"Open with recovery password");
     $("view").replaceChildren(h("form",{class:"card stack", method:"post", action:"#", novalidate:true, onsubmit:async e => {
       e.preventDefault(); ok.disabled = true; err.hidden = true;
@@ -6009,7 +6014,7 @@ async function passGate(){
       h("details",{}, h("summary",{},"Forgot PIN?"),
         h("p",{class:"mute"},"Owner: type your owner PIN here. It opens the whole app."),
         h("p",{class:"mute"},"Staff: ask the owner for the Login PIN."),
-        A.recovery ? [h("p",{class:"mute"},"Or type the owner's recovery password. Then change the PINs in Settings and Staff."), h("label",{class:"field"},"Recovery password", rec), recGo] : null)));
+        A.recovery ? [h("p",{class:"mute"},"Or type the owner's recovery password. Then change the PINs in Settings and Staff."), h("label",{class:"field"},"Recovery password", eyeField(rec)), recGo] : null)));
   });
 }
 /* ---------- delete all data ---------- */
@@ -6183,6 +6188,7 @@ function reportDoor(id){
 function showReport(id){
   const s = staff[id], body = h("div",{class:"stack"}), now = monthKey(new Date()), first = (s.joined || now).slice(0,7);
   let month = now, used = Date.now();
+  const note = h("p",{class:"mute", role:"status"}), say = m => { note.textContent = m; };
   const clear = () => { clearInterval(watch); body.replaceChildren(); body.remove(); $("sheetTitle").textContent = ""; };
   /* The report is wiped when closed, or after 2 minutes without a tap. */
   const watch = setInterval(() => {
@@ -6210,12 +6216,100 @@ function showReport(id){
           [toDate(d.k).toLocaleDateString("en-IN",{day:"numeric",month:"short"}), fmtTime(d.r?.in), fmtTime(d.r?.out),
            [d.st ? LABEL[d.st] : "Not marked", d.late, d.cut ? "Cut "+rs(d.cut) : ""].filter(Boolean).join(" · ")].map(t => h("td",{},t)))))))
         : h("p",{class:"mute"},"No attendance in this month."),
+      h("div",{class:"two"}, h("button",{type:"button", id:"rPrint", onclick:() => printReport(id, month, say)},"🖨 Print"), h("button",{type:"button", id:"rWa", onclick:() => sendReportPdf(id, month, say)},"📲 Send PDF (WhatsApp)")),
+      h("button",{type:"button", id:"rSave", onclick:() => saveReportPdf(id, month, say)},"⬇ Save PDF"), note,
       h("button",{type:"button", class:"primary", onclick:() => { closeSheet(); clear(); }},"Done"));
   };
   openSheet(s.name+" ("+s.empId+")", body);
   draw();
 }
 
+/* ---------- report as PDF / print ---------- */
+function reportLines(id, month){
+  const s = staff[id], x = summary(id, month);
+  const rows = x.rows.filter(d => d.st || d.late).map(d => [
+    toDate(d.k).toLocaleDateString("en-IN",{day:"numeric",month:"short"}), fmtTime(d.r?.in) || "-", fmtTime(d.r?.out) || "-",
+    [d.st ? LABEL[d.st] : "Not marked", d.late, d.cut ? "Cut "+rs(d.cut) : ""].filter(Boolean).join(" · ")]);
+  return {shop:settings.shopName, who:s.name+" ("+s.empId+")", title:"Attendance and salary report · "+fmtMonth(month), earned:rs(x.earned), rows,
+    sum:["Present "+x.present, "Half "+x.half, "Absent "+x.absent, "Holiday "+(x.holiday+x.off), "Late "+x.late+(x.lateCut ? " · cut "+rs(x.lateCut) : "")]};
+}
+function reportPages(id, month){
+  const R = reportLines(id, month), W = 1240, H = 1754, M = 90, ROW = 54, F = "sans-serif", cols = [M, M+230, M+430, M+630], pages = [];
+  let c, g, y;
+  const fit = (t, w) => { t = String(t); while (t.length > 1 && g.measureText(t).width > w) t = t.slice(0,-2)+"…"; return t; };
+  const head = () => { g.font = "bold 30px "+F; ["Date","In","Out","Status"].forEach((t,i) => g.fillText(t, cols[i], y)); y += 44; g.fillStyle = "#999"; g.fillRect(M, y-6, W-2*M, 2); g.fillStyle = "#111"; };
+  const page = () => { c = document.createElement("canvas"); c.width = W; c.height = H; g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0,0,W,H); g.fillStyle = "#111"; g.textBaseline = "top"; y = M; pages.push(c); };
+  page();
+  g.font = "bold 50px "+F; g.fillText(fit(R.shop, W-2*M), M, y); y += 74;
+  g.font = "bold 40px "+F; g.fillText(fit(R.who, W-2*M), M, y); y += 62;
+  g.font = "30px "+F; g.fillText(fit(R.title, W-2*M), M, y); y += 60;
+  g.font = "bold 44px "+F; g.fillText("Salary earned: "+R.earned, M, y); y += 70;
+  g.font = "30px "+F; g.fillText(fit(R.sum.join("    "), W-2*M), M, y); y += 76;
+  if (!R.rows.length){ g.fillText("No attendance in this month.", M, y); }
+  else {
+    head();
+    for (const r of R.rows){
+      if (y > H-M-ROW){ page(); head(); }
+      g.font = "30px "+F; r.forEach((t,i) => g.fillText(fit(t, (cols[i+1] || W-M) - cols[i] - 20), cols[i], y)); y += ROW;
+    }
+  }
+  g.font = "24px "+F; g.fillStyle = "#777"; g.fillText("Printed "+new Date().toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"}), M, H-M);
+  return pages;
+}
+function makePdf(canvases){
+  const enc = new TextEncoder(), parts = [], offs = []; let len = 0;
+  const push = b => { const u = typeof b === "string" ? enc.encode(b) : b; parts.push(u); len += u.length; };
+  const obj = (n, fn) => { offs[n] = len; push(n+" 0 obj\n"); fn(); push("\nendobj\n"); };
+  const N = canvases.length;
+  push("%PDF-1.4\n");
+  obj(1, () => push("<< /Type /Catalog /Pages 2 0 R >>"));
+  obj(2, () => push("<< /Type /Pages /Count "+N+" /Kids ["+canvases.map((_, i) => (3+3*i)+" 0 R").join(" ")+"] >>"));
+  canvases.forEach((c, i) => {
+    const p = 3+3*i, jpg = Uint8Array.from(atob(c.toDataURL("image/jpeg", 0.86).split(",")[1]), ch => ch.charCodeAt(0)), content = "q 595 0 0 842 0 0 cm /Im0 Do Q";
+    obj(p, () => push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 "+(p+2)+" 0 R >> >> /Contents "+(p+1)+" 0 R >>"));
+    obj(p+1, () => push("<< /Length "+content.length+" >>\nstream\n"+content+"\nendstream"));
+    obj(p+2, () => { push("<< /Type /XObject /Subtype /Image /Width "+c.width+" /Height "+c.height+" /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "+jpg.length+" >>\nstream\n"); push(jpg); push("\nendstream"); });
+  });
+  const max = 2+3*N, xref = len;
+  push("xref\n0 "+(max+1)+"\n0000000000 65535 f \n");
+  for (let n = 1; n <= max; n++) push(String(offs[n]).padStart(10,"0")+" 00000 n \n");
+  push("trailer\n<< /Size "+(max+1)+" /Root 1 0 R >>\nstartxref\n"+xref+"\n%%EOF");
+  return parts;
+}
+function reportFile(id, month){
+  const nm = (staff[id].name+"-"+staff[id].empId+"-"+month).replace(/[^\w.-]+/g,"-");
+  return new File(makePdf(reportPages(id, month)), "report-"+nm+".pdf", {type:"application/pdf"});
+}
+async function sendReportPdf(id, month, say){
+  try {
+    const file = reportFile(id, month);
+    if (navigator.canShare && navigator.canShare({files:[file]})){
+      try { await navigator.share({files:[file], title:"Attendance report"}); return say("✔ Choose WhatsApp in the share screen."); }
+      catch (x) { if (x && x.name === "AbortError") return say("Not sent."); }
+    }
+    downloadFile(file); say("✔ PDF saved in Downloads. Send it from WhatsApp.");
+  } catch { say("Could not make the PDF."); }
+}
+function saveReportPdf(id, month, say){
+  try { downloadFile(reportFile(id, month)); say("✔ PDF saved in Downloads."); } catch { say("Could not make the PDF."); }
+}
+function printReport(id, month, say){
+  try {
+    const R = reportLines(id, month), f = document.createElement("iframe");
+    f.style.cssText = "position:fixed;width:0;height:0;border:0;left:-9px;top:0";
+    document.body.append(f);
+    const d = f.contentDocument; d.open(); d.write("<!doctype html><meta charset=utf-8><title>Report</title>"); d.close();
+    const st = d.createElement("style"); st.textContent = "body{font:15px sans-serif;margin:24px;color:#111}h1{font-size:24px;margin:0}h2{font-size:18px;margin:4px 0}table{border-collapse:collapse;width:100%;margin-top:12px}th,td{text-align:left;border-bottom:1px solid #ccc;padding:5px 8px}.big{font-size:22px;font-weight:bold;margin:12px 0 4px}";
+    d.head.append(st);
+    const el = (tag, text, cls) => { const e = d.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
+    const tb = d.createElement("table"), hr = d.createElement("tr");
+    ["Date","In","Out","Status"].forEach(t => hr.append(el("th", t))); tb.append(hr);
+    R.rows.forEach(r => { const tr = d.createElement("tr"); r.forEach(t => tr.append(el("td", t))); tb.append(tr); });
+    d.body.append(el("h1", R.shop), el("h2", R.who), el("div", R.title), el("div", "Salary earned: "+R.earned, "big"), el("div", R.sum.join("   ")), R.rows.length ? tb : el("p", "No attendance in this month."));
+    f.contentWindow.focus(); f.contentWindow.print();
+    setTimeout(() => f.remove(), 120000);
+  } catch { say("Could not open print."); }
+}
 /* ---------- check in / check out ---------- */
 const REJECTED = "Face Not Matched – Attendance Rejected. Please Try Again.";
 const TRY_LIMIT = 5, TRY_WINDOW = 600000;
