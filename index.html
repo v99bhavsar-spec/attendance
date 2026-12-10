@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-web="1"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style><meta name="theme-color" content="#201a2b"><meta name="robots" content="noindex"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Attendance"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png"><script>window.ACCESS={"users": [{"id": "vishal", "salt": "b2b875ad2a8f116f", "iter": 120000, "hash": "e5d151bd62e2aa32a2dfb36d0d0670ba966dc61b476efdc75c6739d771bf9e33"}, {"id": "krishna", "salt": "fa16ffd2955ade6e", "iter": 120000, "hash": "1e82cdfc765d595e48ab420733ef0f37bdb5a56ac7808e7d5deda9624e8a69ba"}]};</script><title>Smart Attendance Pro</title>
+<!doctype html><html lang="en" data-web="1"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style><meta name="theme-color" content="#201a2b"><meta name="robots" content="noindex"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Attendance"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png"><script>window.ACCESS={"users": [{"id": "vishal", "salt": "b2b875ad2a8f116f", "iter": 120000, "hash": "e5d151bd62e2aa32a2dfb36d0d0670ba966dc61b476efdc75c6739d771bf9e33"}, {"id": "krishna", "salt": "fa16ffd2955ade6e", "iter": 120000, "hash": "1e82cdfc765d595e48ab420733ef0f37bdb5a56ac7808e7d5deda9624e8a69ba"}], "recovery": {"salt": "d6f15628070cfad7", "iter": 120000, "hash": "a96f41e1df66a52cbccea791eeca52fe6dd0c9c4c1004226640a63945ac11216"}};</script><title>Smart Attendance Pro</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Figtree:wght@400;500;600;700&display=swap">
 <style>
 /* Layout: one phone-width column, today's register first, bottom tabs. */
@@ -5383,7 +5383,7 @@ async function start(){
     const o = await s.get("owner/main"); owner = o && o.pin ? o : null;
     staff = st; months = mo; settings = {...DEFAULTS, ...(se.main || {})}; log = lg; store = s;
     if (!await passGate()) return;
-    render(); loadMatcher();
+    render(); loadMatcher(); resetFromLink();
   } catch { $("view").replaceChildren(h("p",{class:"note", role:"alert"},"Records could not be read. Close the app and open it again.")); }
 }
 
@@ -5767,11 +5767,10 @@ async function countFail(){
   try { await save("owner/main", rec); } catch (x) { saveError(x); }
 }
 /* Set or change the owner PIN. With `forgot`, the recovery code must match first. A new recovery code is shown once. */
-function ownerSetup(done, forgot){
+function ownerSetup(done, forgot, token){
   const pin = pinField(forgot ? "fgPin" : "oPin"), again = pinField(forgot ? "fgPin2" : "oPin2"); pin.maxLength = again.maxLength = 4;
   pin.maxLength = again.maxLength = 4;
-  const code = forgot ? pinField("fgCode") : null;
-  if (code) code.maxLength = 8;
+  const code = forgot && !token ? h("input",{id:"fgCode", type:"password", autocomplete:"off"}) : null;
   const err = h("p",{class:"note", hidden:true, role:"alert"});
   const ok = h("button",{type:"submit", class:"primary"},"Save owner PIN");
   let stop = () => {};
@@ -5780,7 +5779,8 @@ function ownerSetup(done, forgot){
     e.preventDefault(); ok.disabled = true; err.hidden = true;
     if (forgot){
       if (lockedOut()) return fail("Too many wrong tries. Wait 1 minute.");
-      if (!owner.rcode || owner.rcode !== await pinHash(code.value.trim(), owner.salt+"r")){ await countFail(); await logEvent({type:"login", result:"rejected", reason:"Wrong recovery code"}); return fail(owner.until ? "Too many wrong tries. Wait 1 minute." : "Wrong recovery code."); }
+      const good = token ? await tokenValid(token) : (owner.rcode && owner.rcode === await pinHash(code.value.trim(), owner.salt+"r")) || await recoveryOk(code.value);
+      if (!good){ await countFail(); await logEvent({type:"login", result:"rejected", reason:token ? "Reset link expired" : "Wrong recovery code"}); return fail(token ? "This link has expired. Ask for a new one." : owner.until ? "Too many wrong tries. Wait 1 minute." : "Wrong recovery code."); }
     }
     if (!/^\d{4}$/.test(pin.value)) return fail("PIN: exactly 4 numbers.");
     if (pin.value !== again.value) return fail("The two PINs are different.");
@@ -5789,11 +5789,16 @@ function ownerSetup(done, forgot){
     try { await save("owner/main", rec); } catch (x) { ok.disabled = false; return saveError(x); }
     const first = !owner;
     owner = rec;
-    await logEvent({type:"admin", result:"success", reason:forgot ? "Owner PIN reset with recovery code" : first ? "Owner PIN set" : "Owner PIN changed"});
+    await logEvent({type:"admin", result:"success", reason:forgot ? (token ? "Owner PIN reset with email link" : "Owner PIN reset with recovery code") : first ? "Owner PIN set" : "Owner PIN changed"});
     form.replaceChildren(h("h3",{},"Your recovery code"), h("div",{class:"money", id:"rCodeShow"},recovery),
       h("p",{class:"mute"},"Write this code on paper. It is shown only once. If you forget the PIN, this code lets you set a new one."),
+      h("button",{type:"button", onclick:async () => {
+        const text = "Attendance app recovery code: "+recovery+"\n(Keep this private. It resets the owner PIN.)";
+        try { if (navigator.share) await navigator.share({title:"Attendance recovery code", text}); else { await navigator.clipboard.writeText(text); toast("Code copied. Paste it in Gmail."); } }
+        catch (x) { if (!x || x.name !== "AbortError") toast("Could not open Gmail. Write the code on paper."); }
+      }},"📤 Send code to my Gmail"),
       h("button",{type:"button", class:"primary", onclick:done},"I wrote it down"));
-  }}, forgot ? h("label",{class:"field"},"Recovery code (8 numbers)", code) : null,
+  }}, code ? h("label",{class:"field"},"Recovery code (8 numbers) or recovery password", code) : null,
     h("label",{class:"field"},"New owner PIN (4 numbers)", pin), h("label",{class:"field"},"Repeat PIN", again),
     err, ok);
   return form;
@@ -5822,8 +5827,8 @@ function askPassword(title, then){
     await logEvent({type:"login", result:"rejected", reason:"Wrong owner PIN"});
   }}, h("label",{class:"field"},"Owner PIN", pin), err, ok,
     h("details",{}, h("summary",{},"Forgot PIN?"),
-      h("p",{class:"mute"},"Use the recovery code you wrote down when you set the PIN."),
-      ownerSetup(then, true))));
+      h("p",{class:"mute"},"Use the recovery code you wrote down when you set the PIN, or the owner's recovery password."),
+      ownerSetup(then, true), mailResetBox())));
   pin.focus();
 }
 const ADMIN_IDLE = 180000;
@@ -5950,8 +5955,13 @@ async function accessHash(pw, salt, iter){
   const bits = await crypto.subtle.deriveBits({name:"PBKDF2", hash:"SHA-256", salt:new TextEncoder().encode(salt), iterations:iter}, key, 256);
   return Array.from(new Uint8Array(bits), x => x.toString(16).padStart(2,"0")).join("");
 }
+async function recoveryOk(pw){
+  const R = window.ACCESS && window.ACCESS.recovery; if (!R || !pw) return false;
+  try { return await accessHash(pw, R.salt, R.iter) === R.hash; } catch { return false; }
+}
 async function passGate(){
   const A = window.ACCESS; if (!A) return true;
+  if (resetToken() && await tokenValid(resetToken())) return true;
   const users = A.users;
   let g = await store.get("gate/main");
   if (g && g.ok && users.some(u => u.hash === g.hash)) return true;
@@ -5962,6 +5972,20 @@ async function passGate(){
     const err = h("p",{class:"note", hidden:true, role:"alert"});
     const ok = h("button",{type:"submit", class:"primary"},"Open app");
     const fail = t => { err.textContent = t; err.hidden = false; ok.disabled = false; pw.value = ""; };
+    const rec = h("input",{id:"gRec", type:"password", autocomplete:"off", placeholder:"Recovery password"});
+    const recGo = h("button",{type:"button", id:"gRecGo", onclick:async () => {
+      err.hidden = true;
+      if (Date.now() < g.until) return fail("Too many wrong tries. Wait 1 minute.");
+      if (!await recoveryOk(rec.value)){
+        g.fails++; if (g.fails >= PIN_TRIES){ g.fails = 0; g.until = Date.now()+PIN_WAIT; }
+        try { await save("gate/main", g); } catch {}
+        rec.value = ""; return fail(g.until > Date.now() ? "Too many wrong tries. Wait 1 minute." : "Wrong recovery password.");
+      }
+      try { await save("gate/main", {ok:true, hash:users[0].hash, fails:0, until:0}); } catch (x) { return saveError(x); }
+      adminUntil = Date.now()+ADMIN_IDLE;
+      try { await logEvent({type:"login", result:"success", reason:"Recovery password used"}); } catch {}
+      done(true);
+    }},"Open with recovery password");
     $("view").replaceChildren(h("form",{class:"card stack", method:"post", action:"#", novalidate:true, onsubmit:async e => {
       e.preventDefault(); ok.disabled = true; err.hidden = true;
       if (Date.now() < g.until) return fail("Too many wrong tries. Wait 1 minute.");
@@ -5984,7 +6008,8 @@ async function passGate(){
       err, ok,
       h("details",{}, h("summary",{},"Forgot PIN?"),
         h("p",{class:"mute"},"Owner: type your owner PIN here. It opens the whole app."),
-        h("p",{class:"mute"},"Staff: ask the owner for the Login PIN."))));
+        h("p",{class:"mute"},"Staff: ask the owner for the Login PIN."),
+        A.recovery ? [h("p",{class:"mute"},"Or type the owner's recovery password. Then change the PINs in Settings and Staff."), h("label",{class:"field"},"Recovery password", rec), recGo] : null)));
   });
 }
 /* ---------- delete all data ---------- */
@@ -6060,6 +6085,60 @@ function bulkSheet(id){
       daySheet(id); toast(n+" days saved"+(kept ? ", "+kept+" kept" : ""));
     }},"Save all days"),
     h("button",{type:"button", onclick:() => daySheet(id)},"Back"));
+}
+/* ---------- forgot owner PIN: reset link by email ---------- */
+/* The link is sent by the owner's own Google Apps Script, to the Gmail that owns the script. The code stays in this phone as a hash. */
+const RESET_WAIT = 15*60*1000;
+async function getMailUrl(){ try { const m = await store.get("owner/mail"); return m && m.url || ""; } catch { return ""; } }
+const mailOk = u => /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u);
+const newToken = () => { const a = new Uint8Array(12); try { crypto.getRandomValues(a); } catch { for (let i = 0; i < 12; i++) a[i] = Math.random()*256; } return Array.from(a, x => x.toString(16).padStart(2,"0")).join(""); };
+async function tokenValid(t){
+  return !!(owner && owner.rtok && Date.now() < owner.rexp && /^[a-f0-9]{24}$/.test(t||"") && owner.rtok === await pinHash(t, owner.salt+"t"));
+}
+async function sendResetLink(note){
+  if (!owner) return note("Set an owner PIN first.");
+  const url = await getMailUrl();
+  if (!url) return note("Email is not set up. Use the recovery code instead.");
+  if (owner.rtok && owner.rexp && Date.now() < owner.rexp - RESET_WAIT + 60000) return note("A link was just sent. Wait 1 minute before asking again.");
+  const t = newToken();
+  try { owner = {...owner, rtok:await pinHash(t, owner.salt+"t"), rexp:Date.now()+RESET_WAIT}; await save("owner/main", owner); }
+  catch (x) { return saveError(x); }
+  note("Sending…");
+  try { await fetch(url+"?t="+t, {mode:"no-cors", cache:"no-store"}); note("✔ Link sent to your Gmail. Open it on this phone within 15 minutes."); }
+  catch { note("Could not send. Check the internet and try again."); }
+  await logEvent({type:"admin", result:"success", reason:"Reset link requested"});
+}
+function mailResetBox(){
+  const st = h("p",{class:"mute", role:"status"});
+  return h("div",{class:"stack"}, h("button",{type:"button", id:"mailReset", onclick:() => sendResetLink(t => st.textContent = t)},"📧 Email me a reset link"), st);
+}
+/* Opened from the email link: ?t=code */
+function resetToken(){ try { return new URLSearchParams(location.search).get("t") || ""; } catch { return ""; } }
+async function resetFromLink(){
+  const t = resetToken(); if (!t) return;
+  try { history.replaceState(null, "", location.pathname); } catch {}
+  if (!await tokenValid(t)) return openSheet("Reset link", h("p",{class:"note", role:"alert"},"This link has expired or was already used. Ask for a new one with Forgot PIN."));
+  openSheet("Set a new owner PIN", h("div",{class:"stack"},
+    h("p",{class:"mute"},"Choose a new 4 number PIN. You will get a new recovery code."),
+    ownerSetup(() => { closeSheet(); toast("Owner PIN changed"); }, true, t)));
+}
+function mailCard(){
+  const url = h("input",{id:"mailUrl", type:"url", autocomplete:"off", placeholder:"https://script.google.com/macros/s/…/exec"});
+  const st = h("p",{class:"mute", role:"status"},"Optional. Lets the app email a reset link to your Gmail when you forget the owner PIN.");
+  getMailUrl().then(u => { url.value = u; if (u) st.textContent = "✔ Email is set up."; });
+  return h("div",{class:"card"}, h("h3",{},"Forgot-PIN email"), st,
+    h("label",{class:"field"},"Apps Script link", url),
+    h("button",{type:"button", class:"primary", onclick:async () => {
+      if (!requireAdmin()) return;
+      const u = url.value.trim();
+      if (u && !mailOk(u)) return st.textContent = "This is not a Google Apps Script link. It must end with /exec.";
+      try { await save("owner/mail", {url:u}); st.textContent = u ? "✔ Saved." : "Removed."; } catch (x) { saveError(x); }
+    }},"Save link"),
+    h("button",{type:"button", onclick:async () => {
+      if (!requireAdmin()) return;
+      const u = url.value.trim(); if (!mailOk(u)) return st.textContent = "Save a valid link first.";
+      try { await fetch(u+"?test=1", {mode:"no-cors", cache:"no-store"}); st.textContent = "Test email sent. Check your Gmail."; } catch { st.textContent = "Could not send. Check the internet."; }
+    }},"Send test email"));
 }
 function ownerCard(){
   return h("div",{class:"card"}, h("h3",{},"Owner PIN"),
@@ -6619,7 +6698,7 @@ const VIEWS = {
       h("p",{class:"mute"},"Employees with their own time in Staff use that instead."),
       field("One day's pay = monthly salary ÷", div), field("Paid weekly off (monthly staff)", off),
       h("button",{type:"submit", class:"primary"},"Save settings"), state),
-      logoCard(), ownerCard(), backupCard(), wipeCard(), liveCard(),
+      logoCard(), ownerCard(), backupCard(), wipeCard(), mailCard(), liveCard(),
       h("p",{class:"mute"},"The owner PIN locks the screens only. Records are not encrypted and stay only in this browser.")];
   }
 };
