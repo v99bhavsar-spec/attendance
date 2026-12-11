@@ -6623,8 +6623,8 @@ function reviewSheet(aid){
 function daySheet(id){
   const x = summary(id, viewMonth), today = dayKey(new Date());
   openSheet(staff[id].name+" · "+fmtMonth(viewMonth),
-    h("p",{class:"mute"},"Tap a date to correct it or see its selfies."), h("button",{type:"button", id:"bulkBtn", onclick:() => requireAdmin() && bulkSheet(id)},"🗓 Fill many days (backdated)"),
-    x.rows.filter(d => d.k <= today).reverse().map(d => h("button",{type:"button", class:d.late ? "day late" : "day", onclick:() => editDay(id,d.k)},
+    h("p",{class:"mute"},"Tap a date to correct it or see its selfies."), h("button",{type:"button", id:"bulkBtn", onclick:() => askPassword("Owner PIN for backdated entry", () => bulkSheet(id))},"🗓 Fill many days (backdated)"),
+    x.rows.filter(d => d.k <= today).reverse().map(d => h("button",{type:"button", class:d.late ? "day late" : "day", onclick:() => d.k < today ? askPassword("Owner PIN for backdated entry", () => editDay(id,d.k)) : editDay(id,d.k)},
       h("b",{}, toDate(d.k).toLocaleDateString("en-IN",{day:"numeric",month:"short"})),
       h("span",{class:"mute"}, d.r?.in || d.r?.out ? fmtTime(d.r.in)+" – "+fmtTime(d.r.out) : "", d.late ? h("div",{},"⚠ "+d.late) : null, dueText(d.k,d.r) ? h("div",{},dueText(d.k,d.r)) : null),
       h("span",{class:"chip "+(d.st||"")}, d.st ? LABEL[d.st] : "Not marked"))));
