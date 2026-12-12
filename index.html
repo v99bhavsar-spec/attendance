@@ -5326,7 +5326,7 @@ function secureStore(key){
 const queues = {};
 function save(path, data){
   const next = (queues[path] || Promise.resolve()).catch(() => {}).then(() => store.set(path, data));
-  queues[path] = next; return next;
+  queues[path] = next; cloudDirty(path); return next;
 }
 function saveError(e){ toast(/quota/i.test(e?.name || "") ? "Not saved. Storage is full." : "Not saved. This browser blocked storage."); }
 async function changeDay(id, k, edit){
@@ -5383,7 +5383,7 @@ async function start(){
     const o = await s.get("owner/main"); owner = o && o.pin ? o : null;
     staff = st; months = mo; settings = {...DEFAULTS, ...(se.main || {})}; log = lg; store = s;
     if (!await passGate()) return;
-    render(); loadMatcher(); resetFromLink();
+    render(); loadMatcher(); resetFromLink(); cloudOffer();
   } catch { $("view").replaceChildren(h("p",{class:"note", role:"alert"},"Records could not be read. Close the app and open it again.")); }
 }
 
@@ -5833,7 +5833,7 @@ function askPassword(title, then){
       ownerSetup(then, true))));
   pin.focus();
 }
-const ADMIN_IDLE = 180000;
+const ADMIN_IDLE = 60000;
 const isAdmin = () => Date.now() < adminUntil;
 function adminLogin(next){ askPassword("Owner login", () => { adminUntil = Date.now()+ADMIN_IDLE; if (next) tab = next; closeSheet(); render(); }); }
 function lockAdmin(){ adminUntil = 0; tab = "Today"; search = ""; if (!punch) closeSheet(); render(); scrollTo(0,0); }
@@ -6144,6 +6144,87 @@ function mailCard(){
       const u = url.value.trim(); if (!mailOk(u)) return st.textContent = "Save a valid link first.";
       try { await fetch(u+"?test=1", {mode:"no-cors", cache:"no-store"}); st.textContent = "Test email sent. Check your Gmail."; } catch { st.textContent = "Could not send. Check the internet."; }
     }},"Send test email"));
+}
+/* ---------- automatic cloud backup (the owner's own Google Apps Script) ---------- */
+/* The backup goes to a file in the owner's Google Drive. The script answers only to the cloud key. */
+let cloudT = 0, cloudBusy = false, cloudCfg = null;
+const cloudOk = u => /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u);
+async function cloudGet(){
+  if (cloudCfg) return cloudCfg;
+  let c = null; try { c = await store.get("owner/cloud"); } catch {}
+  cloudCfg = {url:"", key:"", at:0, ...(c || {})};
+  if (!cloudCfg.url && window.CLOUD_URL) cloudCfg.url = window.CLOUD_URL;
+  return cloudCfg;
+}
+function cloudDirty(path){
+  if (/^(owner|gate)\//.test(path)) return;
+  clearTimeout(cloudT); cloudT = setTimeout(() => cloudPush().catch(() => {}), 20000);
+}
+async function cloudPush(){
+  const c = await cloudGet();
+  if (!c.url || !c.key || cloudBusy) return {ok:false, error:"Cloud is not set up."};
+  cloudBusy = true;
+  try {
+    const {file} = await backupFile();
+    const r = await fetch(c.url, {method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify({key:c.key, data:await file.text()})});
+    const j = await r.json();
+    if (!j.ok) return {ok:false, error:j.error || "The cloud refused the backup."};
+    cloudCfg = {...c, at:Date.now()}; try { await save("owner/cloud", cloudCfg); } catch {}
+    return {ok:true};
+  } catch { return {ok:false, error:"Could not reach the cloud. Check the internet."}; }
+  finally { cloudBusy = false; }
+}
+async function cloudPull(url, key){
+  try {
+    const r = await fetch(url+"?key="+encodeURIComponent(key), {cache:"no-store"});
+    const j = await r.json();
+    if (!j.ok) return {ok:false, error:j.error || "Wrong cloud key, or no backup yet."};
+    const n = await restoreBackup(new File([j.data], "cloud.json", {type:"application/json"}));
+    cloudCfg = {...(await cloudGet()), url, key, at:Date.now()}; try { await save("owner/cloud", cloudCfg); } catch {}
+    return {ok:true, n};
+  } catch (x) { return {ok:false, error:(x && x.message && /backup file/.test(x.message)) ? x.message : "Could not reach the cloud. Check the internet."}; }
+}
+const cloudWhen = t => t ? new Date(t).toLocaleString("en-IN",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"}) : "never";
+/* New phone or cleared browser: offer to bring the data back. */
+async function cloudOffer(){
+  try { if (sessionStorage.getItem("cloudSkip")) return; } catch {}
+  if (Object.keys(staff).length) return;
+  const c = await cloudGet(); if (!cloudOk(c.url)) return;
+  const key = h("input",{id:"cOfferKey", type:"password", autocomplete:"off", autocapitalize:"none", autocorrect:"off", spellcheck:"false"});
+  const st = h("p",{class:"note", hidden:true, role:"alert"});
+  openSheet("Bring back your data", h("div",{class:"stack"},
+    h("p",{class:"mute"},"No data is on this phone. Type your cloud key to restore the last backup from Google Drive."),
+    h("label",{class:"field"},"Cloud key", eyeField(key)), st,
+    h("button",{type:"button", class:"primary", id:"cOfferGo", onclick:async () => {
+      st.hidden = true; if (!key.value.trim()){ st.textContent = "Type the cloud key."; st.hidden = false; return; }
+      st.textContent = "Restoring…"; st.hidden = false;
+      const r = await cloudPull(c.url, key.value.trim());
+      if (!r.ok){ st.textContent = r.error; return; }
+      st.textContent = "✔ Restored "+r.n+" records. Opening again…"; setTimeout(() => location.reload(), 1200);
+    }},"Restore my data"),
+    h("button",{type:"button", onclick:() => { try { sessionStorage.setItem("cloudSkip","1"); } catch {} closeSheet(); }},"Not now")));
+}
+function cloudCard(){
+  const url = h("input",{id:"cUrl", type:"url", autocomplete:"off", placeholder:"https://script.google.com/macros/s/…/exec"});
+  const key = h("input",{id:"cKey", type:"password", autocomplete:"off", autocapitalize:"none", autocorrect:"off", spellcheck:"false"});
+  const st = h("p",{class:"mute", role:"status"},"Saves a copy of all data to your Google Drive by itself, a few seconds after every change.");
+  cloudGet().then(c => { url.value = c.url; key.value = c.key; if (c.url && c.key) st.textContent = "✔ Cloud backup is on. Last backup: "+cloudWhen(c.at); });
+  const need = () => { if (!cloudOk(url.value.trim())){ st.textContent = "This is not a Google Apps Script link. It must end with /exec."; return false; } if (!key.value.trim()){ st.textContent = "Type your cloud key."; return false; } return true; };
+  return h("div",{class:"card"}, h("h3",{},"Cloud backup (automatic)"), st,
+    h("label",{class:"field"},"Apps Script link", url), h("label",{class:"field"},"Cloud key", eyeField(key)),
+    h("button",{type:"button", class:"primary", id:"cSave", onclick:async () => {
+      if (!requireAdmin() || !need()) return;
+      cloudCfg = {...(await cloudGet()), url:url.value.trim(), key:key.value.trim()};
+      try { await save("owner/cloud", cloudCfg); } catch (x) { return saveError(x); }
+      st.textContent = "Backing up…"; const r = await cloudPush();
+      st.textContent = r.ok ? "✔ Backed up to Google Drive. It will now happen by itself." : r.error;
+    }},"Save and back up now"),
+    h("button",{type:"button", id:"cRestore", onclick:async () => {
+      if (!requireAdmin() || !need()) return;
+      st.textContent = "Restoring…"; const r = await cloudPull(url.value.trim(), key.value.trim());
+      if (!r.ok) return st.textContent = r.error;
+      st.textContent = "✔ Restored "+r.n+" records. Opening again…"; setTimeout(() => location.reload(), 1200);
+    }},"⬇ Restore from cloud"));
 }
 function ownerCard(){
   return h("div",{class:"card"}, h("h3",{},"Owner PIN"),
@@ -6792,7 +6873,7 @@ const VIEWS = {
       h("p",{class:"mute"},"Employees with their own time in Staff use that instead."),
       field("One day's pay = monthly salary ÷", div), field("Paid weekly off (monthly staff)", off),
       h("button",{type:"submit", class:"primary"},"Save settings"), state),
-      logoCard(), ownerCard(), backupCard(), wipeCard(), liveCard(),
+      logoCard(), ownerCard(), backupCard(), wipeCard(), cloudCard(), liveCard(),
       h("p",{class:"mute"},"The owner PIN locks the screens only. Records are not encrypted and stay only in this browser.")];
   }
 };
@@ -6801,7 +6882,7 @@ function render(){
   $("shop").textContent = settings.shopName; paintLogo();
   if (!isAdmin()) tab = "Today";
   $("tabs").replaceChildren(...Object.keys(VIEWS).map(n => h("button",{type:"button", "aria-current":n === tab ? "page" : null, onclick:() => {
-    if (n !== "Today" && !isAdmin()) return adminLogin(n);
+    if (n === "Today" && isAdmin() && window.ACCESS) return lockAdmin(); if (n !== "Today" && !isAdmin()) return adminLogin(n);
     tab = n; render(); scrollTo(0,0); }}, n)));
   /* The open settings form is never redrawn, so entries cannot be wiped while editing. */
   if (tab === "Settings" && $("settingsForm")) return;
