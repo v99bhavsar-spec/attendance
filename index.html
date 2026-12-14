@@ -5759,7 +5759,7 @@ const newCode = () => {
   try { crypto.getRandomValues(a); } catch { a[0] = Math.random()*1e9; a[1] = Math.random()*1e9; }
   return String(a[0] % 10000).padStart(4,"0")+String(a[1] % 10000).padStart(4,"0");
 };
-let recoveredUntil = 0;
+let recoveredUntil = 0, leftToToday = false;
 const lockedOut = () => owner && Date.now() < owner.until;
 /* Count a wrong PIN or recovery code. Five in a row pause for a minute. */
 async function countFail(){
@@ -6882,7 +6882,7 @@ function render(){
   $("shop").textContent = settings.shopName; paintLogo();
   if (!isAdmin()) tab = "Today";
   $("tabs").replaceChildren(...Object.keys(VIEWS).map(n => h("button",{type:"button", "aria-current":n === tab ? "page" : null, onclick:() => {
-    if (n === "Today" && isAdmin() && window.ACCESS) return lockAdmin(); if (n !== "Today" && !isAdmin()) return adminLogin(n);
+    if (!isAdmin()) leftToToday = false; if (n === "Today" && isAdmin() && window.ACCESS) leftToToday = true; else if (n !== "Today" && leftToToday && isAdmin() && window.ACCESS){ leftToToday = false; lockAdmin(); return adminLogin(n); } if (n !== "Today" && !isAdmin()) return adminLogin(n);
     tab = n; render(); scrollTo(0,0); }}, n)));
   /* The open settings form is never redrawn, so entries cannot be wiped while editing. */
   if (tab === "Settings" && $("settingsForm")) return;
